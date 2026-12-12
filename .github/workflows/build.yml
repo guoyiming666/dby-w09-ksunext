@@ -89,8 +89,21 @@ jobs:
           echo '--- Kconfig 挂接 ---'; grep -n kernelsu ksrc/drivers/Kconfig
           for p in kernel/patches/*.patch; do
             echo "===== 应用 $(basename "$p") ====="
-            patch -p1 -d ksrc --forward --batch < "$p" || \
-              echo "!! $(basename "$p") 存在未应用的 hunk（多数情况是上游镜像已含该修复）"
+            case "$(basename "$p")" in
+              0007-*)
+                # 这棵树上 selinux_state 已经没有 __rticdata 段标记（上游已修），
+                # 有才打，没有就跳过——不是失败。
+                if grep -q '__rticdata' ksrc/security/selinux/hooks.c; then
+                  patch -p1 -d ksrc --forward --batch < "$p"
+                else
+                  echo "!! security/selinux/hooks.c 已无 __rticdata，跳过 0007"
+                fi
+                ;;
+              *)
+                patch -p1 -d ksrc --forward --batch < "$p" || \
+                  echo "!! $(basename "$p") 存在未应用的 hunk（多数情况是上游镜像已含该修复）"
+                ;;
+            esac
           done
           echo '--- 残留 .rej ---'
           find ksrc \( -name '*.rej' -o -name '*.orig' \) -print | head -50
@@ -107,10 +120,27 @@ jobs:
              susfs/kernel_patches/include/linux/susfs_def.h \
              susfs/kernel_patches/include/linux/sus_su.h ksrc/include/linux/
           echo '===== 打 susfs 内核补丁（fs/proc/overlayfs/namespace/sys）====='
-          # 不允许静默丢 hunk：50_ 若有一处没打上，隐藏功能会"命令成功但看不见效果"，
-          # 之前就是这么被瞒过去的，所以这里失败即中断，并在下面逐文件核查落点。
+          # 50_ 里 include/linux/sched.h 那一段是按 AOSP/高通 KABI 结构写的，
+          # 华为这棵树的 sched.h 没有 randomized_struct_fields_end 之外的对应锚点，
+          # 必然 2/2 hunk FAILED。这一段先切掉，再由下面的 python 注入两个字段，
+          # 其余 18 段一律"失败即中断"，不允许静默丢 hunk。
+          python3 - <<'PY'
+          src = 'kernel/ksu_patches/50_add_susfs_in_kernel-4.19.patch'
+          out = 'kernel/ksu_patches/50_no_sched.patch'
+          keep, skip, dropped = [], False, []
+          for line in open(src, encoding='utf-8'):
+              if line.startswith('diff --git '):
+                  skip = 'include/linux/sched.h' in line
+                  if skip:
+                      dropped.append(line.split()[2])
+              if not skip:
+                  keep.append(line)
+          open(out, 'w', encoding='utf-8', newline='\n').write(''.join(keep))
+          print('已切掉的段:', dropped)
+          PY
+          grep -c '^diff --git' kernel/ksu_patches/50_no_sched.patch
           patch -p1 -d ksrc --forward --batch --fuzz=3 \
-            < kernel/ksu_patches/50_add_susfs_in_kernel-4.19.patch
+            < kernel/ksu_patches/50_no_sched.patch
           echo '--- 50_ 落点核查（每行都必须 ≥1）---'
           grep -c 'susfs_sus_ino_for_filldir64' ksrc/fs/readdir.c
           grep -c 'susfs' ksrc/fs/dcache.c
