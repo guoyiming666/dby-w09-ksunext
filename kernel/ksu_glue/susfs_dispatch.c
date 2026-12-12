@@ -123,6 +123,49 @@ int ksu_handle_susfs_prctl(unsigned long cmd, unsigned long arg3,
 		      struct st_susfs_open_redirect, susfs_add_open_redirect);
 #endif
 
+	/*
+	 * sus_su: susfs.c needs ksu_susfs_enable_sus_su()/disable(), which only
+	 * legacy KernelSU provides. KSU-Next does not, so CONFIG_KSU_SUSFS_SUS_SU
+	 * stays off and we answer the query commands with the disabled state
+	 * instead of leaving the whole command family unanswered (which makes the
+	 * ksu_susfs tool print "operation not supported").
+	 */
+	if (cmd == CMD_SUSFS_SHOW_SUS_SU_WORKING_MODE) {
+		int mode = 0;
+		int error;
+#ifdef CONFIG_KSU_SUSFS_SUS_SU
+		mode = susfs_get_sus_su_working_mode();
+#endif
+		if (!ksu_susfs_ok(arg3, sizeof(mode))) {
+			pr_err("susfs: CMD_SUSFS_SHOW_SUS_SU_WORKING_MODE -> arg3 is not accessible\n");
+			return 0;
+		}
+		error = copy_to_user((void __user *)arg3, &mode, sizeof(mode));
+		ksu_susfs_reply(arg5, error);
+		return 0;
+	}
+
+	if (cmd == CMD_SUSFS_IS_SUS_SU_READY) {
+		bool ready = false;
+		int error;
+#ifdef CONFIG_KSU_SUSFS_SUS_SU
+		ready = susfs_is_sus_su_hooks_enabled;
+#endif
+		if (!ksu_susfs_ok(arg3, sizeof(ready))) {
+			pr_err("susfs: CMD_SUSFS_IS_SUS_SU_READY -> arg3 is not accessible\n");
+			return 0;
+		}
+		error = copy_to_user((void __user *)arg3, &ready, sizeof(ready));
+		ksu_susfs_reply(arg5, error);
+		return 0;
+	}
+
+	if (cmd == CMD_SUSFS_SUS_SU) {
+		pr_info("susfs: CMD_SUSFS_SUS_SU -> not available on KSU-Next (no sus_su hooks)\n");
+		ksu_susfs_reply(arg5, -EOPNOTSUPP);
+		return 0;
+	}
+
 	if (cmd == CMD_SUSFS_SHOW_VERSION) {
 		int len = strlen(SUSFS_VERSION);
 		int error;
@@ -181,6 +224,9 @@ int ksu_handle_susfs_prctl(unsigned long cmd, unsigned long arg3,
 #endif
 #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 		features |= (1 << 12);
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_SU
+		features |= (1 << 13);
 #endif
 #ifdef CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT
 		features |= (1 << 14);

@@ -1,13 +1,11 @@
 diff --git a/kernel/Kbuild b/kernel/Kbuild
-index f7e8d52..6f9c5d7 100644
+index f7e8d52..47c7598 100644
 --- a/kernel/Kbuild
 +++ b/kernel/Kbuild
-@@ -4,6 +4,9 @@ kernelsu-objs += compat/kernel_compat.o
+@@ -4,6 +4,7 @@ kernelsu-objs += compat/kernel_compat.o
  kernelsu-objs += feature/kernel_umount.o
  kernelsu-objs += feature/sulog.o
  kernelsu-objs += feature/sucompat.o
-+kernelsu-objs += feature/susfs_dispatch.o
-+kernelsu-objs += feature/susfs_dispatch.o
 +kernelsu-objs += feature/susfs_dispatch.o
  kernelsu-objs += feature/shell_su_adb_only.o
  
@@ -127,10 +125,10 @@ index e6562de..f9ab452 100644
  	if (ksu_late_loaded) {
 diff --git a/kernel/feature/susfs_dispatch.c b/kernel/feature/susfs_dispatch.c
 new file mode 100644
-index 0000000..089f82f
+index 0000000..eff7f45
 --- /dev/null
 +++ b/kernel/feature/susfs_dispatch.c
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,264 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * KSU-Next <-> susfs4ksu(4.19) glue.
@@ -256,6 +254,49 @@ index 0000000..089f82f
 +		      struct st_susfs_open_redirect, susfs_add_open_redirect);
 +#endif
 +
++	/*
++	 * sus_su: susfs.c needs ksu_susfs_enable_sus_su()/disable(), which only
++	 * legacy KernelSU provides. KSU-Next does not, so CONFIG_KSU_SUSFS_SUS_SU
++	 * stays off and we answer the query commands with the disabled state
++	 * instead of leaving the whole command family unanswered (which makes the
++	 * ksu_susfs tool print "operation not supported").
++	 */
++	if (cmd == CMD_SUSFS_SHOW_SUS_SU_WORKING_MODE) {
++		int mode = 0;
++		int error;
++#ifdef CONFIG_KSU_SUSFS_SUS_SU
++		mode = susfs_get_sus_su_working_mode();
++#endif
++		if (!ksu_susfs_ok(arg3, sizeof(mode))) {
++			pr_err("susfs: CMD_SUSFS_SHOW_SUS_SU_WORKING_MODE -> arg3 is not accessible\n");
++			return 0;
++		}
++		error = copy_to_user((void __user *)arg3, &mode, sizeof(mode));
++		ksu_susfs_reply(arg5, error);
++		return 0;
++	}
++
++	if (cmd == CMD_SUSFS_IS_SUS_SU_READY) {
++		bool ready = false;
++		int error;
++#ifdef CONFIG_KSU_SUSFS_SUS_SU
++		ready = susfs_is_sus_su_hooks_enabled;
++#endif
++		if (!ksu_susfs_ok(arg3, sizeof(ready))) {
++			pr_err("susfs: CMD_SUSFS_IS_SUS_SU_READY -> arg3 is not accessible\n");
++			return 0;
++		}
++		error = copy_to_user((void __user *)arg3, &ready, sizeof(ready));
++		ksu_susfs_reply(arg5, error);
++		return 0;
++	}
++
++	if (cmd == CMD_SUSFS_SUS_SU) {
++		pr_info("susfs: CMD_SUSFS_SUS_SU -> not available on KSU-Next (no sus_su hooks)\n");
++		ksu_susfs_reply(arg5, -EOPNOTSUPP);
++		return 0;
++	}
++
 +	if (cmd == CMD_SUSFS_SHOW_VERSION) {
 +		int len = strlen(SUSFS_VERSION);
 +		int error;
@@ -314,6 +355,9 @@ index 0000000..089f82f
 +#endif
 +#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 +		features |= (1 << 12);
++#endif
++#ifdef CONFIG_KSU_SUSFS_SUS_SU
++		features |= (1 << 13);
 +#endif
 +#ifdef CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT
 +		features |= (1 << 14);
@@ -377,7 +421,7 @@ index 0000000..b886e63
 +
 +#endif /* __KSU_SUSFS_DISPATCH_H */
 diff --git a/kernel/hook/hook_manager.c b/kernel/hook/hook_manager.c
-index 0d8626b..807838a 100644
+index 0d8626b..efe68e9 100644
 --- a/kernel/hook/hook_manager.c
 +++ b/kernel/hook/hook_manager.c
 @@ -14,6 +14,7 @@
@@ -388,7 +432,7 @@ index 0d8626b..807838a 100644
  #include "feature/sucompat.h"
  #include "feature/adb_root.h"
  #include "setuid_hook.h"
-@@ -307,6 +308,39 @@ int ksu_handle_init_mark_tracker(const char __user **filename_user)
+@@ -307,6 +308,17 @@ int ksu_handle_init_mark_tracker(const char __user **filename_user)
  // Generic sys_enter handler that dispatches to specific handlers
  static void ksu_sys_enter_handler(void *data, struct pt_regs *regs, long id)
  {
@@ -403,28 +447,34 @@ index 0d8626b..807838a 100644
 +		return;
 +	}
 +#endif
-+	/* susfs: legacy KernelSU exposed prctl(KERNEL_SU_OPTION, CMD_SUSFS_*) from
-+	 * its prctl hook; KSU-Next has none, so route it from sys_enter instead. */
-+#ifdef CONFIG_KSU_SUSFS
-+	if (id == __NR_prctl) {
-+		if ((unsigned long)PT_REGS_PARM1(regs) == 0xdeadbeefUL)
-+			ksu_handle_susfs_prctl((unsigned long)PT_REGS_PARM2(regs),
-+					       (unsigned long)PT_REGS_PARM3(regs),
-+					       (unsigned long)PT_REGS_PARM5(regs));
-+		return;
-+	}
-+#endif
-+	/* susfs: legacy KernelSU exposed prctl(KERNEL_SU_OPTION, CMD_SUSFS_*) from
-+	 * its prctl hook; KSU-Next has none, so route it from sys_enter instead. */
-+#ifdef CONFIG_KSU_SUSFS
-+	if (id == __NR_prctl) {
-+		if ((unsigned long)PT_REGS_PARM1(regs) == 0xdeadbeefUL)
-+			ksu_handle_susfs_prctl((unsigned long)PT_REGS_PARM2(regs),
-+					       (unsigned long)PT_REGS_PARM3(regs),
-+					       (unsigned long)PT_REGS_PARM5(regs));
-+		return;
-+	}
-+#endif
  	if (unlikely(check_syscall_fastpath(id))) {
  		if (ksu_su_compat_enabled) {
  			// Handle newfstatat (y compatibilidad con arquitecturas híbridas)
+diff --git a/kernel/hook/lsm_hooks.c b/kernel/hook/lsm_hooks.c
+index f7405a7..6937aa6 100644
+--- a/kernel/hook/lsm_hooks.c
++++ b/kernel/hook/lsm_hooks.c
+@@ -147,7 +147,7 @@ void __init ksu_lsm_hook_init(void)
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
+ 	security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), &ksu_lsmid);
+ #elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
+-	security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");
++	security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "su_daemon");
+ #else
+ 	// https://elixir.bootlin.com/linux/v4.10.17/source/include/linux/lsm_hooks.h#L1892
+ 	security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks));
+diff --git a/kernel/selinux/selinux.h b/kernel/selinux/selinux.h
+index f9f1b75..1ce2026 100644
+--- a/kernel/selinux/selinux.h
++++ b/kernel/selinux/selinux.h
+@@ -31,8 +31,8 @@ static inline u32 current_sid(void)
+ }
+ #endif
+ 
+-#define KERNEL_SU_DOMAIN "ksu"
+-#define KERNEL_SU_FILE "ksu_file"
++#define KERNEL_SU_DOMAIN "su_daemon"
++#define KERNEL_SU_FILE "su_helper_file"
+ 
+ #define KERNEL_SU_CONTEXT "u:r:" KERNEL_SU_DOMAIN ":s0"
+ #define KSU_FILE_CONTEXT "u:object_r:" KERNEL_SU_FILE ":s0"

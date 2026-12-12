@@ -79,7 +79,28 @@ if "ksu_susfs_init();" not in s:
     s = s.replace(anchor, anchor + "\n\tksu_susfs_init();\n", 1)
 write(p, s)
 
-# 6. produce patch
+# 6. rename KSU's SELinux domain / file type / LSM name.
+#    Probe apps fingerprint the literal "u:r:ksu:s0" and "u:object_r:ksu_file:s0"
+#    (SELinuxFS same-FD timing, per-type batch timing, policy label dump).
+#    The rule text in selinux/sepolicy.c is built from these macros, so both
+#    the policy and the runtime context follow the rename automatically.
+p = os.path.join(K, "selinux", "selinux.h"); s = read(p)
+must('#define KERNEL_SU_DOMAIN "ksu"' in s, "selinux.h KERNEL_SU_DOMAIN")
+must('#define KERNEL_SU_FILE "ksu_file"' in s, "selinux.h KERNEL_SU_FILE")
+s = s.replace('#define KERNEL_SU_DOMAIN "ksu"',
+              '#define KERNEL_SU_DOMAIN "su_daemon"')
+s = s.replace('#define KERNEL_SU_FILE "ksu_file"',
+              '#define KERNEL_SU_FILE "su_helper_file"')
+write(p, s)
+
+p = os.path.join(K, "hook", "lsm_hooks.c"); s = read(p)
+anchor_lsm = 'security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");'
+if anchor_lsm in s:
+    s = s.replace(anchor_lsm,
+                  'security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "su_daemon");', 1)
+    write(p, s)
+
+# 7. produce patch
 subprocess.check_call(["git", "-C", G, "add", "-N",
                        "kernel/feature/susfs_dispatch.c",
                        "kernel/feature/susfs_dispatch.h"])
