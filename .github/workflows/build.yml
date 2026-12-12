@@ -1,0 +1,115 @@
+name: build-ksunext
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'kernel/**'
+      - '.github/workflows/build.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - name: 拉取仓库
+        uses: actions/checkout@v4
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            git curl xz-utils zip unzip python3 binutils-aarch64-linux-gnu
+
+      - name: 下载 clang 11.1.0
+        run: |
+          set -eux
+          cd "$RUNNER_TEMP"
+          curl -fL --retry 3 -o llvm.tar.xz \
+            https://github.com/llvm/llvm-project/releases/download/llvmorg-11.1.0/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-20.04.tar.xz
+          tar -xf llvm.tar.xz
+          echo "CLANG_DIR=$RUNNER_TEMP/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-20.04" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/clang+llvm-11.1.0-x86_64-linux-gnu-ubuntu-20.04/bin/clang" --version
+
+      - name: 拉取 4.19.157 内核源码
+        run: |
+          set -eux
+          git clone --depth 1 https://github.com/yunsmall/dby-w09-4.0.git kernel
+          grep -m1 -E '^(VERSION|PATCHLEVEL|SUBLEVEL)' kernel/Makefile || true
+          head -5 kernel/Makefile
+          du -sh kernel
+
+      - name: 拉取 KernelSU-Next legacy
+        run: |
+          set -eux
+          git clone --depth 1 --branch legacy https://github.com/KernelSU-Next/KernelSU-Next.git ksu
+          git -C ksu log -1 --format='%H %cs %s'
+          ls ksu/kernel/hook
+
+      - name: 挂接 KernelSU-Next + 打内核补丁
+        run: |
+          set -eux
+          ln -sfn "$PWD/ksu/kernel" kernel/drivers/kernelsu
+          grep -q 'kernelsu' kernel/drivers/Makefile || \
+            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> kernel/drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' kernel/drivers/Kconfig || \
+            sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' kernel/drivers/Kconfig
+          echo '--- Makefile 尾部 ---'; tail -3 kernel/drivers/Makefile
+          echo '--- Kconfig 挂接 ---'; grep -n kernelsu kernel/drivers/Kconfig
+          for p in kernel/patches/*.patch; do
+            echo "===== 应用 $(basename "$p") ====="
+            patch -p1 -d kernel --forward --batch < "$p"
+          done
+
+      - name: 生成配置
+        run: |
+          set -eux
+          cp kernel/defconfig kernel/.config
+          export PATH="$CLANG_DIR/bin:$PATH"
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            CC="$CLANG_DIR/bin/clang" CLANG_TRIPLE=aarch64-linux-gnu- \
+            HOSTCC=clang HOSTCXX=clang++ HOSTCFLAGS="-fcommon" olddefconfig
+          echo '--- KSU 相关最终配置 ---'
+          grep -E '^CONFIG_KSU|^# CONFIG_KSU' kernel/.config
+          grep -E 'KPROBES|RANDOMIZE_BASE|MODULE_SIG=|MODVERSIONS|HW_ROOT_SCAN|SELINUX_DEVELOP|PANIC_TIMEOUT|LOCALVERSION' kernel/.config || true
+          grep -q '^CONFIG_KSU=y$' kernel/.config
+          grep -q '^# CONFIG_HW_ROOT_SCAN is not set$' kernel/.config
+          grep -q '^CONFIG_KSU_SYSCALL_TABLE_HOOK=y$' kernel/.config
+
+      - name: 编译 Image.gz
+        run: |
+          set -eux
+          export PATH="$CLANG_DIR/bin:$PATH"
+          export KCFLAGS="-Wno-error=strict-prototypes -Wno-error=implicit-function-declaration"
+          export KBUILD_BUILD_USER=KernelSU
+          export KBUILD_BUILD_HOST=github-actions
+          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            CC="$CLANG_DIR/bin/clang" CLANG_TRIPLE=aarch64-linux-gnu- \
+            LD=aarch64-linux-gnu-ld AR=aarch64-linux-gnu-ar NM=aarch64-linux-gnu-nm \
+            OBJCOPY=aarch64-linux-gnu-objcopy OBJDUMP=aarch64-linux-gnu-objdump \
+            STRIP=aarch64-linux-gnu-strip \
+            HOSTCC=clang HOSTCXX=clang++ HOSTCFLAGS="-fcommon" \
+            -j"$(nproc)" Image.gz 2>&1 | tee build.log
+
+      - name: 核对产物
+        if: always()
+        run: |
+          set -x
+          ls -l kernel/arch/arm64/boot/Image.gz kernel/arch/arm64/boot/Image || true
+          sha256sum kernel/arch/arm64/boot/Image.gz || true
+          strings kernel/arch/arm64/boot/Image 2>/dev/null | grep -m1 'Linux version' || true
+          strings kernel/arch/arm64/boot/Image 2>/dev/null | grep -c kernelsu || true
+
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-out
+          path: |
+            kernel/arch/arm64/boot/Image.gz
+            kernel/arch/arm64/boot/Image
+            kernel/.config
+            build.log
+          if-no-files-found: warn
+          retention-days: 7
