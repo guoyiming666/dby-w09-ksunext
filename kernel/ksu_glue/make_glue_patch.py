@@ -180,6 +180,93 @@ if OLD_FN in s:
 elif NEW_FN not in s:
     must(False, "selinux.c is_ksu_transition anchor")
 
+# 6.7 hybrid hook: keep the kprobes/tracepoint path for prctl + setresuid (it is
+#     the only place the supercall and the app marking live), but move the
+#     per-exec syscalls (execve/execveat/faccessat/newfstatat) to the
+#     sys_call_table hook. Rationale: the tracepoint+kretprobe path costs a
+#     kretprobe entry/exit on EVERY exec for every process, which is what a
+#     "runtime side-channel" probe can feel; the table hook is a plain pointer
+#     swap that only costs the wrapper's own compare.
+#     Kconfig gates the two schemes with a `choice`, so first turn it into two
+#     independent bools.
+p = os.path.join(K, "Kconfig"); s = read(p)
+OLD_CHOICE = ('choice\n'
+              '\tprompt "KernelSU dynamic hook mode"\n'
+              '\tdepends on KSU && !KSU_MANUAL_HOOK\n'
+              '\tdefault KSU_KPROBES_HOOK\n')
+NEW_CHOICE = 'if KSU && !KSU_MANUAL_HOOK\n'
+if OLD_CHOICE in s:
+    s = s.replace(OLD_CHOICE, NEW_CHOICE, 1)
+    must('\nendchoice\n' in s, "Kconfig endchoice")
+    s = s.replace('\nendchoice\n', '\nendif # KSU && !KSU_MANUAL_HOOK\n', 1)
+    write(p, s)
+else:
+    must(NEW_CHOICE in s, "Kconfig hook mode choice anchor")
+
+p = os.path.join(K, "hook", "hook_manager.c"); s = read(p)
+if "hook/syscall_table_hook.h" not in s:
+    anchor_h = '#include "hook_manager.h"\n'
+    must(anchor_h in s, "hook_manager.c hook_manager.h include")
+    s = s.replace(anchor_h, anchor_h + '#include "hook/syscall_table_hook.h"\n', 1)
+
+# the su_compat fastpath block is superseded by the table wrappers
+HEAD = '\t\tif (ksu_su_compat_enabled) {\n'
+if '#ifndef KSU_SYSCALL_TABLE_HOOK\n' + HEAD not in s:
+    must(s.count(HEAD) == 1, "hook_manager.c su_compat block anchor")
+    s = s.replace(HEAD, '#ifndef KSU_SYSCALL_TABLE_HOOK\n' + HEAD, 1)
+    tail = '\n\t\t// Handle setresuid\n'
+    must(tail in s, "hook_manager.c setresuid anchor")
+    s = s.replace(tail, '\n#endif // !KSU_SYSCALL_TABLE_HOOK\n' + tail, 1)
+
+INIT_TAIL = ('\tksu_setuid_hook_init();\n'
+             '\tksu_sucompat_init();\n'
+             '\tksu_avc_spoof_init();\n')
+INIT_MARK = 'ksu_avc_spoof_init();\n#ifdef KSU_SYSCALL_TABLE_HOOK\n'
+if INIT_MARK not in s:
+    must(INIT_TAIL in s, "hook_manager.c init tail anchor")
+    s = s.replace(INIT_TAIL,
+                  INIT_TAIL + '#ifdef KSU_SYSCALL_TABLE_HOOK\n'
+                  '\tksu_syscall_table_hook_init();\n'
+                  '#endif\n', 1)
+
+EXIT_ANCHOR = ('\tdestroy_kretprobe(&syscall_regfunc_rp);\n'
+               '\tdestroy_kretprobe(&syscall_unregfunc_rp);\n'
+               '#endif\n')
+EXIT_MARK = EXIT_ANCHOR + '#ifdef KSU_SYSCALL_TABLE_HOOK\n'
+if EXIT_MARK not in s:
+    must(EXIT_ANCHOR in s, "hook_manager.c kretprobe destroy anchor")
+    s = s.replace(EXIT_ANCHOR,
+                  EXIT_ANCHOR + '#ifdef KSU_SYSCALL_TABLE_HOOK\n'
+                  '\tksu_syscall_table_hook_exit();\n'
+                  '#endif\n', 1)
+write(p, s)
+
+# table wrappers must honour the su_compat feature switch
+p = os.path.join(K, "hook", "syscall_table_hook.c"); s = read(p)
+PAIRS = [
+    ('\t} else {\n\t\tksu_handle_execve_sucompat(filename_user, __NR_execve, regs);\n\t}\n',
+     '\t} else if (ksu_su_compat_enabled) {\n\t\tksu_handle_execve_sucompat(filename_user, __NR_execve, regs);\n\t}\n'),
+    ('\t\t} else {\n\t\t\tksu_handle_execveat_sucompat_user(filename_user,\n\t\t\t\t\t\t\t  __NR_execveat, regs);\n\t\t}\n',
+     '\t\t} else if (ksu_su_compat_enabled) {\n\t\t\tksu_handle_execveat_sucompat_user(filename_user,\n\t\t\t\t\t\t\t  __NR_execveat, regs);\n\t\t}\n'),
+]
+for old, new in PAIRS:
+    if old in s:
+        s = s.replace(old, new, 1)
+    else:
+        must(new in s, "syscall_table_hook execve gate anchor")
+GATES = [
+    ('\tksu_handle_faccessat(dfd, filename_user, mode, NULL);\n',
+     '\tif (ksu_su_compat_enabled)\n\t\tksu_handle_faccessat(dfd, filename_user, mode, NULL);\n'),
+    ('\tksu_handle_stat(dfd, filename_user, flags);\n',
+     '\tif (ksu_su_compat_enabled)\n\t\tksu_handle_stat(dfd, filename_user, flags);\n'),
+]
+for old, new in GATES:
+    if old in s:
+        s = s.replace(old, new, 1)
+    else:
+        must(new in s, "syscall_table_hook stat/faccessat gate anchor")
+write(p, s)
+
 # 7. produce patch
 subprocess.check_call(["git", "-C", G, "add", "-N",
                        "kernel/feature/susfs_dispatch.c",

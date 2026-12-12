@@ -195,6 +195,11 @@ jobs:
           # 原厂内核没有 /proc/config.gz（CONFIG_IKCONFIG_PROC 未启用），
           # 开了就会成为"非原厂内核"的铁证，这里强制关掉
           ksrc/scripts/config --file ksrc/.config -d IKCONFIG -d IKCONFIG_PROC || true
+          # 混合钩子：kprobes/tracepoint 负责 prctl(supercall)+setresuid，
+          # sys_call_table 负责 execve/execveat/faccessat/newfstatat，
+          # 目的是干掉每次 exec 都要付的 kretprobe 进出开销
+          ksrc/scripts/config --file ksrc/.config -d KSU_MANUAL_HOOK \
+            -e KSU_KPROBES_HOOK -e KSU_SYSCALL_TABLE_HOOK
           make -C ksrc ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             CC="$CLANG_DIR/bin/clang" CLANG_TRIPLE=aarch64-linux-gnu- \
             HOSTCC=clang HOSTCXX=clang++ HOSTCFLAGS="-fcommon" olddefconfig
@@ -206,6 +211,8 @@ jobs:
           grep -q '^CONFIG_KSU=y$' ksrc/.config
           grep -q '^# CONFIG_HW_ROOT_SCAN is not set$' ksrc/.config
           grep -q '^CONFIG_KSU_KPROBES_HOOK=y$' ksrc/.config
+          grep -q '^CONFIG_KSU_SYSCALL_TABLE_HOOK=y$' ksrc/.config
+          grep -q '^# CONFIG_KSU_MANUAL_HOOK is not set$' ksrc/.config
 
           grep -q '^CONFIG_KPROBES=y$' ksrc/.config
           grep -q '^CONFIG_KRETPROBES=y$' ksrc/.config
