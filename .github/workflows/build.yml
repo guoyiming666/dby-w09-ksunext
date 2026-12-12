@@ -120,17 +120,23 @@ jobs:
              susfs/kernel_patches/include/linux/susfs_def.h \
              susfs/kernel_patches/include/linux/sus_su.h ksrc/include/linux/
           echo '===== 打 susfs 内核补丁（fs/proc/overlayfs/namespace/sys）====='
-          # 50_ 里 include/linux/sched.h 那一段是按 AOSP/高通 KABI 结构写的，
-          # 华为这棵树的 sched.h 没有 randomized_struct_fields_end 之外的对应锚点，
-          # 必然 2/2 hunk FAILED。这一段先切掉，再由下面的 python 注入两个字段，
-          # 其余 18 段一律"失败即中断"，不允许静默丢 hunk。
+          # 50_ 里有两段不能打：
+          #   1) include/linux/sched.h —— 按 AOSP/高通 KABI 结构写，华为树对不上，
+          #      2/2 hunk 必然 FAILED；改由下面的 python 注入两个字段。
+          #   2) fs/notify/fdinfo.c  —— 5.x 写法（inotify_mark_user_mask()、
+          #      mark->mask/mark->ignored_mask），4.19 基线里是
+          #      inotify_fdinfo(m, mark) + mark->mask 结构体成员，fuzz=3 硬塞进去
+          #      会炸成 implicit declaration / expected expression。
+          #      该段只在 SUS_MOUNT=y 时编译，我们打开 SUS_MOUNT 后必须切掉。
+          # 其余 17 段一律"失败即中断"，不允许静默丢 hunk。
           python3 - <<'PY'
           src = 'kernel/ksu_patches/50_add_susfs_in_kernel-4.19.patch'
           out = 'kernel/ksu_patches/50_no_sched.patch'
+          drop_tokens = ('include/linux/sched.h', 'fs/notify/fdinfo.c')
           keep, skip, dropped = [], False, []
           for line in open(src, encoding='utf-8'):
               if line.startswith('diff --git '):
-                  skip = 'include/linux/sched.h' in line
+                  skip = any(t in line for t in drop_tokens)
                   if skip:
                       dropped.append(line.split()[2])
               if not skip:

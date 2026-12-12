@@ -12,6 +12,8 @@
 #include <linux/uaccess.h>
 #include <linux/cred.h>
 #include <linux/slab.h>
+#include <linux/sched.h>
+#include <linux/string.h>
 
 #include "susfs_dispatch.h"
 
@@ -25,6 +27,23 @@
 bool susfs_is_current_ksu_domain(void)
 {
 	return is_ksu_domain();
+}
+
+/*
+ * fs/namespace.c (from the 4.19 susfs patch) calls this under
+ * CONFIG_KSU_SUSFS_SUS_MOUNT to decide whether it has to reorder the mnt_id of
+ * a freshly cloned namespace. Legacy KernelSU answered it by comparing the
+ * current SID against the cached zygote SID; KSU-Next does not cache SIDs, so
+ * we fall back to the task name, which is exactly what the zygote processes
+ * are called before they fork an app.
+ */
+bool susfs_is_current_zygote_domain(void)
+{
+	const char *name = current->comm;
+
+	return !strcmp(name, "zygote") || !strcmp(name, "zygote64") ||
+	       !strcmp(name, "webview_zygote") || !strcmp(name, "usap32") ||
+	       !strcmp(name, "usap64");
 }
 
 /*
@@ -94,6 +113,24 @@ void ksu_try_umount(const char *mnt, bool check_mnt, int flags, uid_t uid)
 	err = path_umount(&path, flags | MNT_DETACH);
 	pr_info("susfs: try_umount(%s) check_mnt=%d uid=%d -> %d\n", mnt,
 		check_mnt, uid, err);
+}
+
+/*
+ * Defined by the 4.19 susfs patch at the tail of fs/namespace.c. It walks the
+ * current mount namespace, makes every sus mount MS_PRIVATE and then asks us to
+ * detach the configured try_umount entries for this uid.
+ */
+extern void susfs_run_try_umount_for_current_mnt_ns(void);
+
+/*
+ * Legacy KernelSU implemented this in kernel/ksu.c: susfs_run_try_umount_for_
+ * current_mnt_ns() calls it right after locking/unlocking the namespace, and
+ * legacy ksu_handle_setresuid() calls it for the app uid. All it has to do is
+ * replay the configured try_umount list for the given uid.
+ */
+void susfs_try_umount_all(uid_t uid)
+{
+	susfs_try_umount(uid);
 }
 #endif /* CONFIG_KSU_SUSFS_TRY_UMOUNT */
 
