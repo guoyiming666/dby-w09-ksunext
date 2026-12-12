@@ -55,6 +55,12 @@ jobs:
           sed -i 's|#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 222)|#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 20, 0)|' \
             ksu/kernel/compat/kernel_compat.h
           grep -n -A6 '__strscpy_pad' ksu/kernel/compat/kernel_compat.h | head -16
+          # legacy 分支 HEAD 已把内核 uapi 抬到 6，而最新管理器 v3.4.2 只到 uapi 5，
+          # 管理器会报"管理器版本 5 过低"直接拒绝工作。uapi 6 新增的 ioctl 管理器用不到，
+          # 这里把内核对外声明的 uapi 降回 5，内核实现保持向后兼容。
+          sed -i 's|^#define KERNEL_SU_UAPI_VERSION 6$|#define KERNEL_SU_UAPI_VERSION 5|' \
+            ksu/uapi/supercall.h
+          grep -n 'KERNEL_SU_UAPI_VERSION' ksu/uapi/supercall.h
           # qcacld 的 Kbuild 用 -I$(WLAN_COMMON_INC)/qdf/inc（默认 qca-cmn），官方 tar 包在
           # 内核根目录有 qca-cmn 软链，git 镜像里丢了，这里补回来（不要改 WLAN_COMMON_ROOT，
           # DFS 等目录是用 $(WLAN_ROOT)/$(WLAN_COMMON_ROOT)/... 拼的，改了会跑偏）。
