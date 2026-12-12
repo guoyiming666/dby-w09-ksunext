@@ -85,13 +85,17 @@ write(p, s)
 #    The rule text in selinux/sepolicy.c is built from these macros, so both
 #    the policy and the runtime context follow the rename automatically.
 p = os.path.join(K, "selinux", "selinux.h"); s = read(p)
-must('#define KERNEL_SU_DOMAIN "ksu"' in s, "selinux.h KERNEL_SU_DOMAIN")
-must('#define KERNEL_SU_FILE "ksu_file"' in s, "selinux.h KERNEL_SU_FILE")
-s = s.replace('#define KERNEL_SU_DOMAIN "ksu"',
-              '#define KERNEL_SU_DOMAIN "su_daemon"')
-s = s.replace('#define KERNEL_SU_FILE "ksu_file"',
-              '#define KERNEL_SU_FILE "su_helper_file"')
-write(p, s)
+if '#define KERNEL_SU_DOMAIN "ksu"' in s or '#define KERNEL_SU_FILE "ksu_file"' in s:
+    must('#define KERNEL_SU_DOMAIN "ksu"' in s, "selinux.h KERNEL_SU_DOMAIN")
+    must('#define KERNEL_SU_FILE "ksu_file"' in s, "selinux.h KERNEL_SU_FILE")
+    s = s.replace('#define KERNEL_SU_DOMAIN "ksu"',
+                  '#define KERNEL_SU_DOMAIN "su_daemon"')
+    s = s.replace('#define KERNEL_SU_FILE "ksu_file"',
+                  '#define KERNEL_SU_FILE "su_helper_file"')
+    write(p, s)
+else:
+    must('#define KERNEL_SU_DOMAIN "su_daemon"' in s, "selinux.h renamed domain")
+    must('#define KERNEL_SU_FILE "su_helper_file"' in s, "selinux.h renamed file ctx")
 
 p = os.path.join(K, "hook", "lsm_hooks.c"); s = read(p)
 anchor_lsm = 'security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "ksu");'
@@ -221,16 +225,30 @@ if HEAD_OLD in s:
 else:
     must(HEAD_NEW in s, "hook_manager.c su_compat runtime gate")
 
+# 进入 init 的 pr_err 标记：pr_info 在部分华为内核日志通道里会被吞，
+# 用 pr_err 保证不管走哪个分支都能在 dmesg 看到。
+ENTRY_OLD = '\tpr_info("hook_manager: ksu_hook_manager_init called\\n");\n'
+ENTRY_NEW = ('\tpr_err("hybridglue: hook manager init entered\\n");\n')
+if ENTRY_NEW not in s:
+    must(ENTRY_OLD in s, "hook_manager.c init entry anchor")
+    s = s.replace(ENTRY_OLD, ENTRY_OLD + ENTRY_NEW, 1)
+
 INIT_TAIL = ('\tksu_setuid_hook_init();\n'
              '\tksu_sucompat_init();\n'
              '\tksu_avc_spoof_init();\n')
-INIT_MARK = 'ksu_avc_spoof_init();\n#ifdef KSU_SYSCALL_TABLE_HOOK\n'
-if INIT_MARK not in s:
+# 无条件调用：不依赖 KSU_SYSCALL_TABLE_HOOK 宏是否可见（宏由 kernel/Kbuild 的
+# ccflags-y 提供，一旦作用域有偏差调用点就会被裁掉，表现为"代码在、init 不跑"）。
+INIT_MARK = '/* hybridglue: table hook call */\n'
+INIT_CALL = ('\tksu_syscall_table_hook_init();\n'
+             '\tpr_err("hybridglue: table hook call returned\\n");\n')
+GATED_BLOCK = (INIT_TAIL + '#ifdef KSU_SYSCALL_TABLE_HOOK\n' +
+               '\tksu_syscall_table_hook_init();\n#endif\n')
+if GATED_BLOCK in s:
+    # 先前的编译期门控版本（含重复运行留下的残留），原地换成无条件调用
+    s = s.replace(GATED_BLOCK, INIT_TAIL + INIT_MARK + INIT_CALL, 1)
+elif INIT_MARK not in s:
     must(INIT_TAIL in s, "hook_manager.c init tail anchor")
-    s = s.replace(INIT_TAIL,
-                  INIT_TAIL + '#ifdef KSU_SYSCALL_TABLE_HOOK\n'
-                  '\tksu_syscall_table_hook_init();\n'
-                  '#endif\n', 1)
+    s = s.replace(INIT_TAIL, INIT_TAIL + INIT_MARK + INIT_CALL, 1)
 
 EXIT_ANCHOR = ('\tdestroy_kretprobe(&syscall_regfunc_rp);\n'
                '\tdestroy_kretprobe(&syscall_unregfunc_rp);\n'
@@ -419,6 +437,22 @@ if 'extern bool ksu_sth_active' not in s:
         must('#include <linux/types.h>' in s, "syscall_table_hook.h types include")
     write(p, s)
 must('extern bool ksu_sth_active' in s, "syscall_table_hook.h flag export")
+
+# 6.9 pr_err 观测点：华为内核日志通道会吞掉部分 pr_info（dmesg 里连
+# "hook_manager: ksu_hook_manager_init called" 都看不到），所以关键节点一律
+# 用 pr_err 打标记，确保能判定表钩到底有没有执行。
+p = os.path.join(K, "hook", "syscall_table_hook.c"); s = read(p)
+MARK_ENTRY_OLD = '\tksu_init_symbol_resolver();\n'
+if 'hybridglue: sth init entered' not in s:
+    must(MARK_ENTRY_OLD in s, "syscall_table_hook init entry anchor")
+    s = s.replace(MARK_ENTRY_OLD,
+                  '\tpr_err("hybridglue: sth init entered\\n");\n' + MARK_ENTRY_OLD, 1)
+ACT_OLD = '\tpr_info("sth: active=%d\\n", (int)ksu_sth_active);\n'
+if 'hybridglue: sth active=' not in s:
+    must(ACT_OLD in s, "syscall_table_hook active print anchor")
+    s = s.replace(ACT_OLD,
+                  ACT_OLD + '\tpr_err("hybridglue: sth active=%d\\n", (int)ksu_sth_active);\n', 1)
+write(p, s)
 
 # 7. produce patch
 subprocess.check_call(["git", "-C", G, "add", "-N",
