@@ -118,6 +118,68 @@ if "ksu_susfs_mark_non_root_app" not in s:
     must(n == 1, "setuid_hook.c else-branch anchor")
 write(p, s)
 
+# 6.6 side-channel fix: is_ksu_transition() runs on EVERY setuid transition
+#     (security_task_fix_setuid). Upstream does security_secid_to_secctx() ->
+#     strcmp("u:r:init:s0") -> security_release_secctx() => one kmalloc/kfree and
+#     one string compare per process setuid. That allocation is measurable
+#     (Duck "xxksu same-FD early return" / "ksu_types timing", Maple "侧信道运行时
+#     特征"). Replace with a cached sid + integer compare: normal processes pay
+#     nothing but one compare.
+p = os.path.join(K, "selinux", "selinux.c"); s = read(p)
+OLD_FN = (
+'bool __maybe_unused\n'
+'is_ksu_transition(const struct task_security_struct *old_tsec,\n'
+'\t\t  const struct task_security_struct *new_tsec)\n'
+'{\n'
+'\tstatic u32 ksu_sid;\n'
+'\tchar *secdata;\n'
+'\tu32 seclen;\n'
+'\tbool allowed = false;\n'
+'\n'
+'\tif (!ksu_sid)\n'
+'\t\tsecurity_secctx_to_secid(KERNEL_SU_CONTEXT,\n'
+'\t\t\t\t\t strlen(KERNEL_SU_CONTEXT), &ksu_sid);\n'
+'\n'
+'\tif (security_secid_to_secctx(old_tsec->sid, &secdata, &seclen))\n'
+'\t\treturn false;\n'
+'\n'
+'\tallowed = (!strcmp("u:r:init:s0", secdata) && new_tsec->sid == ksu_sid);\n'
+'\tsecurity_release_secctx(secdata, seclen);\n'
+'\treturn allowed;\n'
+'}\n'
+)
+NEW_FN = (
+'bool __maybe_unused\n'
+'is_ksu_transition(const struct task_security_struct *old_tsec,\n'
+'\t\t  const struct task_security_struct *new_tsec)\n'
+'{\n'
+'\tstatic u32 ksu_sid;\n'
+'\tstatic u32 init_sid;\n'
+'\n'
+'\t/* No secid_to_secctx()/strcmp()/release here: this runs on every task\n'
+'\t * setuid transition, and the per-call allocation+compare was observable\n'
+'\t * as a timing side channel. Compare cached sids instead. */\n'
+'\tif (!init_sid) {\n'
+'\t\tif (security_secctx_to_secid("u:r:init:s0", 12, &init_sid) || !init_sid)\n'
+'\t\t\tinit_sid = (u32)-1;\n'
+'\t}\n'
+'\n'
+'\tif (old_tsec->sid != init_sid)\n'
+'\t\treturn false;\n'
+'\n'
+'\tif (!ksu_sid)\n'
+'\t\tsecurity_secctx_to_secid(KERNEL_SU_CONTEXT,\n'
+'\t\t\t\t\t strlen(KERNEL_SU_CONTEXT), &ksu_sid);\n'
+'\n'
+'\treturn new_tsec->sid == ksu_sid;\n'
+'}\n'
+)
+if OLD_FN in s:
+    s = s.replace(OLD_FN, NEW_FN, 1)
+    write(p, s)
+elif NEW_FN not in s:
+    must(False, "selinux.c is_ksu_transition anchor")
+
 # 7. produce patch
 subprocess.check_call(["git", "-C", G, "add", "-N",
                        "kernel/feature/susfs_dispatch.c",
