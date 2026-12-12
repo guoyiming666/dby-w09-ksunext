@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * KSU-Next <-> susfs4ksu(4.19) glue.
+ *
+ * The susfs userspace tool (ksu_susfs) and the KSU-Next manager talk to the
+ * kernel through prctl(KERNEL_SU_OPTION, CMD_SUSFS_*, arg3, arg4, arg5).
+ * Legacy KernelSU handled that inside ksu_handle_prctl(); KSU-Next dropped
+ * the prctl hook entirely, so we re-expose it from the syscall entry
+ * tracepoint (see hook/hook_manager.c) and forward the commands to susfs.
+ */
+#include <linux/kernel.h>
+#include <linux/uaccess.h>
+#include <linux/cred.h>
+#include <linux/slab.h>
+
+#include "susfs_dispatch.h"
+
+#ifdef CONFIG_KSU_SUSFS
+
+#include <linux/susfs.h>
+#include <linux/susfs_def.h>
+#include "selinux/selinux.h"
+#include "klog.h" // IWYU pragma: keep
+
+bool susfs_is_current_ksu_domain(void)
+{
+	return is_ksu_domain();
+}
+
+static bool ksu_susfs_ok(unsigned long ptr, size_t size)
+{
+	if (!ptr)
+		return false;
+	return access_ok(VERIFY_WRITE, (void __user *)ptr, size);
+}
+
+static void ksu_susfs_reply(unsigned long err_ptr, int error)
+{
+	if (!ksu_susfs_ok(err_ptr, sizeof(error)))
+		return;
+	if (copy_to_user((void __user *)err_ptr, &error, sizeof(error)))
+		pr_info("susfs: copy_to_user() failed\n");
+}
+
+#define KSU_SUSFS_ARG(cmd_name, struct_type, fn)                              \
+	do {                                                                  \
+		int error = 0;                                                \
+		if (cmd == cmd_name) {                                        \
+			if (!ksu_susfs_ok(arg3, sizeof(struct_type))) {       \
+				pr_err("susfs: " #cmd_name                    \
+				       " -> arg3 is not accessible\n");       \
+				return 0;                                     \
+			}                                                     \
+			error = fn((struct_type __user *)arg3);                \
+			pr_info("susfs: " #cmd_name " -> ret: %d\n", error);  \
+			ksu_susfs_reply(arg5, error);                         \
+			return 0;                                             \
+		}                                                             \
+	} while (0)
+
+int ksu_handle_susfs_prctl(unsigned long cmd, unsigned long arg3,
+			   unsigned long arg5)
+{
+	if (current_uid().val != 0)
+		return 0;
+
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	KSU_SUSFS_ARG(CMD_SUSFS_ADD_SUS_PATH, struct st_susfs_sus_path,
+		      susfs_add_sus_path);
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	KSU_SUSFS_ARG(CMD_SUSFS_ADD_SUS_MOUNT, struct st_susfs_sus_mount,
+		      susfs_add_sus_mount);
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	KSU_SUSFS_ARG(CMD_SUSFS_ADD_SUS_KSTAT, struct st_susfs_sus_kstat,
+		      susfs_add_sus_kstat);
+	KSU_SUSFS_ARG(CMD_SUSFS_UPDATE_SUS_KSTAT, struct st_susfs_sus_kstat,
+		      susfs_update_sus_kstat);
+	KSU_SUSFS_ARG(CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY,
+		      struct st_susfs_sus_kstat, susfs_add_sus_kstat);
+#endif
+#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
+	KSU_SUSFS_ARG(CMD_SUSFS_ADD_TRY_UMOUNT, struct st_susfs_try_umount,
+		      susfs_add_try_umount);
+	if (cmd == CMD_SUSFS_RUN_UMOUNT_FOR_CURRENT_MNT_NS) {
+		susfs_run_try_umount_for_current_mnt_ns();
+		ksu_susfs_reply(arg5, 0);
+		return 0;
+	}
+#endif
+#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
+	KSU_SUSFS_ARG(CMD_SUSFS_SET_UNAME, struct st_susfs_uname,
+		      susfs_set_uname);
+#endif
+#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
+	if (cmd == CMD_SUSFS_ENABLE_LOG) {
+		if (arg3 != 0 && arg3 != 1) {
+			pr_err("susfs: CMD_SUSFS_ENABLE_LOG -> arg3 can only be 0 or 1\n");
+			return 0;
+		}
+		susfs_set_log(arg3);
+		ksu_susfs_reply(arg5, 0);
+		return 0;
+	}
+#endif
+#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+	if (cmd == CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG) {
+		int error;
+		if (!ksu_susfs_ok(arg3, SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE)) {
+			pr_err("susfs: CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG -> arg3 is not accessible\n");
+			return 0;
+		}
+		error = susfs_set_cmdline_or_bootconfig((char __user *)arg3);
+		pr_info("susfs: CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG -> ret: %d\n",
+			error);
+		ksu_susfs_reply(arg5, error);
+		return 0;
+	}
+#endif
+#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+	KSU_SUSFS_ARG(CMD_SUSFS_ADD_OPEN_REDIRECT,
+		      struct st_susfs_open_redirect, susfs_add_open_redirect);
+#endif
+
+	if (cmd == CMD_SUSFS_SHOW_VERSION) {
+		int len = strlen(SUSFS_VERSION);
+		int error;
+		if (!ksu_susfs_ok(arg3, len + 1)) {
+			pr_err("susfs: CMD_SUSFS_SHOW_VERSION -> arg3 is not accessible\n");
+			return 0;
+		}
+		error = copy_to_user((void __user *)arg3, (void *)SUSFS_VERSION,
+				     len + 1);
+		ksu_susfs_reply(arg5, error);
+		return 0;
+	}
+
+	if (cmd == CMD_SUSFS_SHOW_ENABLED_FEATURES) {
+		u64 features = 0;
+		int error;
+		if (!ksu_susfs_ok(arg3, sizeof(features))) {
+			pr_err("susfs: CMD_SUSFS_SHOW_ENABLED_FEATURES -> arg3 is not accessible\n");
+			return 0;
+		}
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+		features |= (1 << 0);
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+		features |= (1 << 1);
+#endif
+#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT
+		features |= (1 << 2);
+#endif
+#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT
+		features |= (1 << 3);
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+		features |= (1 << 4);
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_OVERLAYFS
+		features |= (1 << 5);
+#endif
+#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
+		features |= (1 << 6);
+#endif
+#ifdef CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT
+		features |= (1 << 7);
+#endif
+#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
+		features |= (1 << 8);
+#endif
+#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
+		features |= (1 << 9);
+#endif
+#ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+		features |= (1 << 10);
+#endif
+#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+		features |= (1 << 11);
+#endif
+#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+		features |= (1 << 12);
+#endif
+#ifdef CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT
+		features |= (1 << 14);
+#endif
+		error = copy_to_user((void __user *)arg3, &features,
+				     sizeof(features));
+		pr_info("susfs: CMD_SUSFS_SHOW_ENABLED_FEATURES -> ret: %d\n",
+			error);
+		ksu_susfs_reply(arg5, error);
+		return 0;
+	}
+
+	if (cmd == CMD_SUSFS_SHOW_VARIANT) {
+		int len = strlen(SUSFS_VARIANT);
+		int error;
+		if (!ksu_susfs_ok(arg3, len + 1)) {
+			pr_err("susfs: CMD_SUSFS_SHOW_VARIANT -> arg3 is not accessible\n");
+			return 0;
+		}
+		error = copy_to_user((void __user *)arg3, (void *)SUSFS_VARIANT,
+				     len + 1);
+		ksu_susfs_reply(arg5, error);
+		return 0;
+	}
+
+	return 0;
+}
+
+void ksu_susfs_init(void)
+{
+	susfs_init();
+	pr_info("susfs: glue init done\n");
+}
+
+#endif /* CONFIG_KSU_SUSFS */

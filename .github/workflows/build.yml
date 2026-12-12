@@ -43,9 +43,18 @@ jobs:
       - name: 拉取 KernelSU-Next legacy
         run: |
           set -eux
-          git clone --depth 1 --branch legacy https://github.com/KernelSU-Next/KernelSU-Next.git ksu
+          # 固定提交：susfs 胶水补丁是按这份源码的行号/函数生成的，upstream 一漂移就会打歪
+          git clone --branch legacy https://github.com/KernelSU-Next/KernelSU-Next.git ksu
+          git -C ksu checkout e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a
           git -C ksu log -1 --format='%H %cs %s'
           ls ksu/kernel/hook
+
+      - name: 拉取 SUSFS 内核补丁源（susfs4ksu kernel-4.19）
+        run: |
+          set -eux
+          git clone --depth 1 --branch kernel-4.19 https://gitlab.com/simonpunk/susfs4ksu.git susfs
+          git -C susfs log -1 --format='%H %cs %s'
+          ls -l susfs/kernel_patches/fs susfs/kernel_patches/include/linux
 
       - name: 挂接 KernelSU-Next + 打内核补丁
         run: |
@@ -84,6 +93,26 @@ jobs:
           grep -c 'path_umount' ksrc/fs/namespace.c || true
           grep -n 'rticdata' ksrc/security/selinux/hooks.c | head -5 || true
           grep -n 'crcval' ksrc/kernel/module.c | head -5 || true
+
+          # ===== SUSFS =====
+          echo '===== 拷贝 susfs 源码 ====='
+          cp susfs/kernel_patches/fs/susfs.c ksrc/fs/susfs.c
+          cp susfs/kernel_patches/fs/sus_su.c ksrc/fs/sus_su.c
+          cp susfs/kernel_patches/include/linux/susfs.h \
+             susfs/kernel_patches/include/linux/susfs_def.h \
+             susfs/kernel_patches/include/linux/sus_su.h ksrc/include/linux/
+          echo '===== 打 susfs 内核补丁（fs/proc/overlayfs/namespace/sys）====='
+          patch -p1 -d ksrc --forward --batch --fuzz=3 \
+            < kernel/ksu_patches/50_add_susfs_in_kernel-4.19.patch \
+            || echo "!! 50_ 存在未应用的 hunk"
+          grep -n 'susfs' ksrc/fs/Makefile
+          echo '===== 打 KSU-Next 侧胶水补丁 ====='
+          patch -p1 -d ksu --forward --batch \
+            < kernel/ksu_patches/80_ksu_next_susfs_glue.patch
+          grep -n 'susfs' ksu/kernel/Kbuild
+          grep -c 'KSU_SUSFS' ksu/kernel/Kconfig
+          grep -n 'ksu_handle_susfs_prctl' ksu/kernel/hook/hook_manager.c
+          grep -n 'ksu_susfs_init' ksu/kernel/core/init.c
           find ksrc \( -name '*.rej' -o -name '*.orig' \) -delete
 
       - name: 生成配置
@@ -103,6 +132,8 @@ jobs:
 
           grep -q '^CONFIG_KPROBES=y$' ksrc/.config
           grep -q '^CONFIG_KRETPROBES=y$' ksrc/.config
+          grep -E '^CONFIG_KSU_SUSFS' ksrc/.config || true
+          grep -q '^CONFIG_KSU_SUSFS=y$' ksrc/.config
       - name: 编译 Image.gz
         run: |
           set -euxo pipefail
@@ -123,6 +154,8 @@ jobs:
         run: |
           set -x
           ls -l ksrc/arch/arm64/boot/Image.gz ksrc/arch/arm64/boot/Image || true
+          ls -l ksrc/fs/susfs.o ksrc/drivers/kernelsu/feature/susfs_dispatch.o || true
+          grep -E '^CONFIG_KSU_SUSFS' ksrc/.config || true
           sha256sum ksrc/arch/arm64/boot/Image.gz || true
           strings ksrc/arch/arm64/boot/Image 2>/dev/null | grep -m1 'Linux version' || true
           strings ksrc/arch/arm64/boot/Image 2>/dev/null | grep -c kernelsu || true
