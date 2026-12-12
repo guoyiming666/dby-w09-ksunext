@@ -19,14 +19,14 @@ config KSU_SUSFS_SUS_PATH
 config KSU_SUSFS_SUS_MOUNT
     bool "Enable to hide suspicious mounts"
     depends on KSU_SUSFS
-    default n
+    default y
     help
-      Needs ksu_try_umount(), which KSU-Next does not provide.
+      ksu_try_umount() is provided by kernel/ksu_glue/susfs_dispatch.c.
 
 config KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT
     bool "Enable to hide KSU's default mounts automatically"
     depends on KSU_SUSFS_SUS_MOUNT
-    default n
+    default y
 
 config KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT
     bool "Enable to hide suspicious bind mounts automatically"
@@ -46,9 +46,9 @@ config KSU_SUSFS_SUS_OVERLAYFS
 config KSU_SUSFS_TRY_UMOUNT
     bool "Enable to use ksu's ksu_try_umount"
     depends on KSU_SUSFS
-    default n
+    default y
     help
-      Needs ksu_try_umount(); KSU-Next has its own umount path, keep off.
+      ksu_try_umount() is provided by kernel/ksu_glue/susfs_dispatch.c.
 
 config KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT
     bool "Enable to add bind mounts to ksu_try_umount automatically"
@@ -73,7 +73,7 @@ config KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
 config KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
     bool "Enable to spoof /proc/cmdline"
     depends on KSU_SUSFS
-    default n
+    default y
 
 config KSU_SUSFS_OPEN_REDIRECT
     bool "Enable path open redirect"

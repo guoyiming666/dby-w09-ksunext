@@ -52,6 +52,51 @@ static bool ksu_susfs_ok(unsigned long ptr, size_t size)
 	return access_ok(VERIFY_WRITE, (void __user *)ptr, size);
 }
 
+#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
+#include <linux/namei.h>
+#include <linux/mount.h>
+#include <linux/path.h>
+
+/*
+ * Backported 5.9 path_umount(), brought in by
+ * kernel/patches/0001-fs-namespace-add-path_umount.patch.
+ */
+extern int path_umount(struct path *path, int flags);
+
+/*
+ * susfs4ksu asks the KSU side to detach a mount so that it disappears from
+ * /proc/self/mountinfo. Legacy KernelSU implemented this in ksu.c on top of
+ * path_umount(); KSU-Next has no such helper, so we provide it here.
+ *
+ * path_umount() always drops the references it was given (dput() +
+ * mntput_no_expire()), so the caller must not path_put() afterwards.
+ */
+void ksu_try_umount(const char *mnt, bool check_mnt, int flags, uid_t uid)
+{
+	struct path path;
+	int err;
+
+	if (!mnt || !mnt[0])
+		return;
+
+	err = kern_path(mnt, LOOKUP_FOLLOW, &path);
+	if (err) {
+		pr_info("susfs: try_umount(%s) kern_path -> %d\n", mnt, err);
+		return;
+	}
+
+	if (path.dentry != path.mnt->mnt_root) {
+		pr_info("susfs: try_umount(%s) is not a mount root\n", mnt);
+		path_put(&path);
+		return;
+	}
+
+	err = path_umount(&path, flags | MNT_DETACH);
+	pr_info("susfs: try_umount(%s) check_mnt=%d uid=%d -> %d\n", mnt,
+		check_mnt, uid, err);
+}
+#endif /* CONFIG_KSU_SUSFS_TRY_UMOUNT */
+
 static void ksu_susfs_reply(unsigned long err_ptr, int error)
 {
 	if (!ksu_susfs_ok(err_ptr, sizeof(error)))

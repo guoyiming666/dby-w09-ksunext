@@ -1,5 +1,5 @@
 diff --git a/kernel/Kbuild b/kernel/Kbuild
-index f7e8d52..47c7598 100644
+index f7e8d520..47c7598f 100644
 --- a/kernel/Kbuild
 +++ b/kernel/Kbuild
 @@ -4,6 +4,7 @@ kernelsu-objs += compat/kernel_compat.o
@@ -11,7 +11,7 @@ index f7e8d52..47c7598 100644
  
  kernelsu-objs += hook/hook_manager.o
 diff --git a/kernel/Kconfig b/kernel/Kconfig
-index 946966d..7f63e48 100644
+index 946966dc..7e2b5212 100644
 --- a/kernel/Kconfig
 +++ b/kernel/Kconfig
 @@ -73,3 +73,87 @@ config KSU_SYSCALL_TABLE_HOOK
@@ -40,14 +40,14 @@ index 946966d..7f63e48 100644
 +config KSU_SUSFS_SUS_MOUNT
 +    bool "Enable to hide suspicious mounts"
 +    depends on KSU_SUSFS
-+    default n
++    default y
 +    help
-+      Needs ksu_try_umount(), which KSU-Next does not provide.
++      ksu_try_umount() is provided by kernel/ksu_glue/susfs_dispatch.c.
 +
 +config KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT
 +    bool "Enable to hide KSU's default mounts automatically"
 +    depends on KSU_SUSFS_SUS_MOUNT
-+    default n
++    default y
 +
 +config KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT
 +    bool "Enable to hide suspicious bind mounts automatically"
@@ -67,9 +67,9 @@ index 946966d..7f63e48 100644
 +config KSU_SUSFS_TRY_UMOUNT
 +    bool "Enable to use ksu's ksu_try_umount"
 +    depends on KSU_SUSFS
-+    default n
++    default y
 +    help
-+      Needs ksu_try_umount(); KSU-Next has its own umount path, keep off.
++      ksu_try_umount() is provided by kernel/ksu_glue/susfs_dispatch.c.
 +
 +config KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT
 +    bool "Enable to add bind mounts to ksu_try_umount automatically"
@@ -94,7 +94,7 @@ index 946966d..7f63e48 100644
 +config KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
 +    bool "Enable to spoof /proc/cmdline"
 +    depends on KSU_SUSFS
-+    default n
++    default y
 +
 +config KSU_SUSFS_OPEN_REDIRECT
 +    bool "Enable path open redirect"
@@ -103,7 +103,7 @@ index 946966d..7f63e48 100644
 +
 +endmenu
 diff --git a/kernel/core/init.c b/kernel/core/init.c
-index e6562de..f9ab452 100644
+index e6562de1..f9ab4524 100644
 --- a/kernel/core/init.c
 +++ b/kernel/core/init.c
 @@ -5,6 +5,7 @@
@@ -125,10 +125,10 @@ index e6562de..f9ab452 100644
  	if (ksu_late_loaded) {
 diff --git a/kernel/feature/susfs_dispatch.c b/kernel/feature/susfs_dispatch.c
 new file mode 100644
-index 0000000..19948ba
+index 00000000..7ea6334c
 --- /dev/null
 +++ b/kernel/feature/susfs_dispatch.c
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,327 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * KSU-Next <-> susfs4ksu(4.19) glue.
@@ -182,6 +182,51 @@ index 0000000..19948ba
 +		return false;
 +	return access_ok(VERIFY_WRITE, (void __user *)ptr, size);
 +}
++
++#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
++#include <linux/namei.h>
++#include <linux/mount.h>
++#include <linux/path.h>
++
++/*
++ * Backported 5.9 path_umount(), brought in by
++ * kernel/patches/0001-fs-namespace-add-path_umount.patch.
++ */
++extern int path_umount(struct path *path, int flags);
++
++/*
++ * susfs4ksu asks the KSU side to detach a mount so that it disappears from
++ * /proc/self/mountinfo. Legacy KernelSU implemented this in ksu.c on top of
++ * path_umount(); KSU-Next has no such helper, so we provide it here.
++ *
++ * path_umount() always drops the references it was given (dput() +
++ * mntput_no_expire()), so the caller must not path_put() afterwards.
++ */
++void ksu_try_umount(const char *mnt, bool check_mnt, int flags, uid_t uid)
++{
++	struct path path;
++	int err;
++
++	if (!mnt || !mnt[0])
++		return;
++
++	err = kern_path(mnt, LOOKUP_FOLLOW, &path);
++	if (err) {
++		pr_info("susfs: try_umount(%s) kern_path -> %d\n", mnt, err);
++		return;
++	}
++
++	if (path.dentry != path.mnt->mnt_root) {
++		pr_info("susfs: try_umount(%s) is not a mount root\n", mnt);
++		path_put(&path);
++		return;
++	}
++
++	err = path_umount(&path, flags | MNT_DETACH);
++	pr_info("susfs: try_umount(%s) check_mnt=%d uid=%d -> %d\n", mnt,
++		check_mnt, uid, err);
++}
++#endif /* CONFIG_KSU_SUSFS_TRY_UMOUNT */
 +
 +static void ksu_susfs_reply(unsigned long err_ptr, int error)
 +{
@@ -413,7 +458,7 @@ index 0000000..19948ba
 +#endif /* CONFIG_KSU_SUSFS */
 diff --git a/kernel/feature/susfs_dispatch.h b/kernel/feature/susfs_dispatch.h
 new file mode 100644
-index 0000000..087f4aa
+index 00000000..087f4aac
 --- /dev/null
 +++ b/kernel/feature/susfs_dispatch.h
 @@ -0,0 +1,27 @@
@@ -445,7 +490,7 @@ index 0000000..087f4aa
 +
 +#endif /* __KSU_SUSFS_DISPATCH_H */
 diff --git a/kernel/hook/hook_manager.c b/kernel/hook/hook_manager.c
-index 0d8626b..efe68e9 100644
+index 0d8626b7..efe68e97 100644
 --- a/kernel/hook/hook_manager.c
 +++ b/kernel/hook/hook_manager.c
 @@ -14,6 +14,7 @@
@@ -475,7 +520,7 @@ index 0d8626b..efe68e9 100644
  		if (ksu_su_compat_enabled) {
  			// Handle newfstatat (y compatibilidad con arquitecturas híbridas)
 diff --git a/kernel/hook/lsm_hooks.c b/kernel/hook/lsm_hooks.c
-index f7405a7..6937aa6 100644
+index f7405a77..6937aa68 100644
 --- a/kernel/hook/lsm_hooks.c
 +++ b/kernel/hook/lsm_hooks.c
 @@ -147,7 +147,7 @@ void __init ksu_lsm_hook_init(void)
@@ -488,7 +533,7 @@ index f7405a7..6937aa6 100644
  	// https://elixir.bootlin.com/linux/v4.10.17/source/include/linux/lsm_hooks.h#L1892
  	security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks));
 diff --git a/kernel/hook/setuid_hook.c b/kernel/hook/setuid_hook.c
-index 3dddf93..baecdd7 100644
+index 3dddf937..baecdd7c 100644
 --- a/kernel/hook/setuid_hook.c
 +++ b/kernel/hook/setuid_hook.c
 @@ -24,6 +24,7 @@
@@ -508,7 +553,7 @@ index 3dddf93..baecdd7 100644
  
      // Handle kernel umount
 diff --git a/kernel/selinux/selinux.h b/kernel/selinux/selinux.h
-index f9f1b75..1ce2026 100644
+index f9f1b757..1ce20268 100644
 --- a/kernel/selinux/selinux.h
 +++ b/kernel/selinux/selinux.h
 @@ -31,8 +31,8 @@ static inline u32 current_sid(void)
