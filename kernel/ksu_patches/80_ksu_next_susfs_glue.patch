@@ -1,11 +1,13 @@
 diff --git a/kernel/Kbuild b/kernel/Kbuild
-index f7e8d52..47c7598 100644
+index f7e8d52..6f9c5d7 100644
 --- a/kernel/Kbuild
 +++ b/kernel/Kbuild
-@@ -4,6 +4,7 @@ kernelsu-objs += compat/kernel_compat.o
+@@ -4,6 +4,9 @@ kernelsu-objs += compat/kernel_compat.o
  kernelsu-objs += feature/kernel_umount.o
  kernelsu-objs += feature/sulog.o
  kernelsu-objs += feature/sucompat.o
++kernelsu-objs += feature/susfs_dispatch.o
++kernelsu-objs += feature/susfs_dispatch.o
 +kernelsu-objs += feature/susfs_dispatch.o
  kernelsu-objs += feature/shell_su_adb_only.o
  
@@ -103,17 +105,17 @@ index 946966d..7f63e48 100644
 +
 +endmenu
 diff --git a/kernel/core/init.c b/kernel/core/init.c
-index e6562de..436107e 100644
+index e6562de..f9ab452 100644
 --- a/kernel/core/init.c
 +++ b/kernel/core/init.c
-@@ -57,6 +57,7 @@ int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,
-      !defined(CONFIG_STACKPROTECTOR_PER_TASK))
- #include <linux/stackprotector.h>
- #include <linux/random.h>
+@@ -5,6 +5,7 @@
+ #include <linux/rcupdate.h>
+ #include <linux/sched.h>
+ #include <linux/workqueue.h>
 +#include "feature/susfs_dispatch.h"
- unsigned long __stack_chk_guard __ro_after_init
-     __attribute__((visibility("hidden")));
  
+ #include "preinit/preinit.h"
+ #include "policy/allowlist.h"
 @@ -150,6 +151,8 @@ int __init kernelsu_init(void)
  
  	ksu_supercalls_init();
@@ -375,10 +377,18 @@ index 0000000..b886e63
 +
 +#endif /* __KSU_SUSFS_DISPATCH_H */
 diff --git a/kernel/hook/hook_manager.c b/kernel/hook/hook_manager.c
-index 0d8626b..dc69927 100644
+index 0d8626b..807838a 100644
 --- a/kernel/hook/hook_manager.c
 +++ b/kernel/hook/hook_manager.c
-@@ -307,6 +307,17 @@ int ksu_handle_init_mark_tracker(const char __user **filename_user)
+@@ -14,6 +14,7 @@
+ #include "arch.h"
+ #include "klog.h" // IWYU pragma: keep
+ #include "hook_manager.h"
++#include "feature/susfs_dispatch.h"
+ #include "feature/sucompat.h"
+ #include "feature/adb_root.h"
+ #include "setuid_hook.h"
+@@ -307,6 +308,39 @@ int ksu_handle_init_mark_tracker(const char __user **filename_user)
  // Generic sys_enter handler that dispatches to specific handlers
  static void ksu_sys_enter_handler(void *data, struct pt_regs *regs, long id)
  {
@@ -393,14 +403,28 @@ index 0d8626b..dc69927 100644
 +		return;
 +	}
 +#endif
++	/* susfs: legacy KernelSU exposed prctl(KERNEL_SU_OPTION, CMD_SUSFS_*) from
++	 * its prctl hook; KSU-Next has none, so route it from sys_enter instead. */
++#ifdef CONFIG_KSU_SUSFS
++	if (id == __NR_prctl) {
++		if ((unsigned long)PT_REGS_PARM1(regs) == 0xdeadbeefUL)
++			ksu_handle_susfs_prctl((unsigned long)PT_REGS_PARM2(regs),
++					       (unsigned long)PT_REGS_PARM3(regs),
++					       (unsigned long)PT_REGS_PARM5(regs));
++		return;
++	}
++#endif
++	/* susfs: legacy KernelSU exposed prctl(KERNEL_SU_OPTION, CMD_SUSFS_*) from
++	 * its prctl hook; KSU-Next has none, so route it from sys_enter instead. */
++#ifdef CONFIG_KSU_SUSFS
++	if (id == __NR_prctl) {
++		if ((unsigned long)PT_REGS_PARM1(regs) == 0xdeadbeefUL)
++			ksu_handle_susfs_prctl((unsigned long)PT_REGS_PARM2(regs),
++					       (unsigned long)PT_REGS_PARM3(regs),
++					       (unsigned long)PT_REGS_PARM5(regs));
++		return;
++	}
++#endif
  	if (unlikely(check_syscall_fastpath(id))) {
  		if (ksu_su_compat_enabled) {
  			// Handle newfstatat (y compatibilidad con arquitecturas híbridas)
-@@ -440,6 +451,7 @@ void __exit ksu_syscall_hook_manager_exit(void)
- #include "feature/sucompat.h"
- #include "setuid_hook.h"
- #include "syscall_table_hook.h"
-+#include "feature/susfs_dispatch.h"
- 
- void __init ksu_syscall_hook_manager_init(void)
- {

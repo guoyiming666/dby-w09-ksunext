@@ -43,14 +43,11 @@ write(p, s)
 p = os.path.join(K, "hook", "hook_manager.c"); s = read(p)
 if "susfs_dispatch.h" not in s:
     inc = '#include "feature/susfs_dispatch.h"\n'
-    # put next to the other includes at the top
-    lines = s.split("\n")
-    idx = 0
-    for i, ln in enumerate(lines):
-        if ln.startswith("#include"):
-            idx = i
-    lines.insert(idx + 1, inc.rstrip("\n"))
-    s = "\n".join(lines)
+    # 顶部 include 块（hook_manager.h 之后）；不能用"最后一个 #include"，
+    # 那会落进 #ifdef KSU_KPROBES_HOOK/#else 分支导致声明不可见
+    anchor = '#include "hook_manager.h"\n'
+    must(anchor in s, "hook_manager.c include anchor")
+    s = s.replace(anchor, anchor + inc, 1)
 
 sig = "static void ksu_sys_enter_handler(void *data, struct pt_regs *regs, long id)\n{\n"
 must(sig in s, "ksu_sys_enter_handler signature")
@@ -73,13 +70,9 @@ write(p, s)
 # 5. core/init.c: init call
 p = os.path.join(K, "core", "init.c"); s = read(p)
 if "susfs_dispatch.h" not in s:
-    lines = s.split("\n")
-    idx = 0
-    for i, ln in enumerate(lines):
-        if ln.startswith("#include"):
-            idx = i
-    lines.insert(idx + 1, '#include "feature/susfs_dispatch.h"')
-    s = "\n".join(lines)
+    anchor2 = '#include <linux/workqueue.h>\n'
+    must(anchor2 in s, "init.c include anchor")
+    s = s.replace(anchor2, anchor2 + '#include "feature/susfs_dispatch.h"\n', 1)
 anchor = "\tksu_supercalls_init();\n"
 must(anchor in s, "init.c anchor")
 if "ksu_susfs_init();" not in s:

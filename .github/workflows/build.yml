@@ -106,6 +106,25 @@ jobs:
             < kernel/ksu_patches/50_add_susfs_in_kernel-4.19.patch \
             || echo "!! 50_ 存在未应用的 hunk"
           grep -n 'susfs' ksrc/fs/Makefile
+          # 50_ 往 struct task_struct 里塞 susfs_task_state，依赖 Android KABI 分支；
+          # 华为这棵树的 sched.h 对不上时 hunk 会静默落空，这里兜底注入
+          python3 - <<'PY'
+          p = 'ksrc/include/linux/sched.h'
+          s = open(p, encoding='utf-8', errors='replace').read()
+          if 'susfs_task_state' not in s:
+              anchor = 'randomized_struct_fields_end'
+              assert anchor in s, 'sched.h: randomized_struct_fields_end missing'
+              add = ('#if defined(CONFIG_KSU_SUSFS)\n'
+                     '\tu64 susfs_task_state;\n'
+                     '\tu64 susfs_last_fake_mnt_id;\n'
+                     '#endif\n\t')
+              s = s.replace(anchor, add + anchor, 1)
+              open(p, 'w', encoding='utf-8').write(s)
+              print('sched.h: injected susfs_task_state')
+          else:
+              print('sched.h: susfs_task_state already present')
+          PY
+          grep -n 'susfs_task_state' ksrc/include/linux/sched.h
           echo '===== 打 KSU-Next 侧胶水补丁 ====='
           patch -p1 -d ksu --forward --batch \
             < kernel/ksu_patches/80_ksu_next_susfs_glue.patch
