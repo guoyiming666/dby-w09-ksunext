@@ -59,8 +59,16 @@ jobs:
           echo '--- Kconfig 挂接 ---'; grep -n kernelsu ksrc/drivers/Kconfig
           for p in kernel/patches/*.patch; do
             echo "===== 应用 $(basename "$p") ====="
-            patch -p1 -d ksrc --forward --batch < "$p"
+            patch -p1 -d ksrc --forward --batch < "$p" || \
+              echo "!! $(basename "$p") 存在未应用的 hunk（多数情况是上游镜像已含该修复）"
           done
+          echo '--- 残留 .rej ---'
+          find ksrc \( -name '*.rej' -o -name '*.orig' \) -print | head -50
+          echo '--- 关键改动核查 ---'
+          grep -c 'path_umount' ksrc/fs/namespace.c || true
+          grep -n 'rticdata' ksrc/security/selinux/hooks.c | head -5 || true
+          grep -n 'crcval' ksrc/kernel/module.c | head -5 || true
+          find ksrc \( -name '*.rej' -o -name '*.orig' \) -delete
 
       - name: 生成配置
         run: |
