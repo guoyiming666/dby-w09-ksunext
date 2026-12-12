@@ -420,7 +420,11 @@ void __init ksu_syscall_table_hook_init(void)
 if STUB_OLD in s:
     s = s.replace(STUB_OLD, STUB_NEW, 1)
 else:
-    must('bool ksu_sth_active = false;\n\nvoid __init' in s, "syscall_table_hook.c stub flag")
+    # 树里可能已经带过 STUB_NEW（含 init_ran 标记），两种形态都算通过
+    must(('bool ksu_sth_active = false;\n\nvoid __init' in s) or
+         ('bool ksu_sth_active = false;\nint ksu_sth_init_ran;\n' in s) or
+         ('ksu_sth_init_ran = 1;' in s),
+         "syscall_table_hook.c stub flag")
 write(p, s)
 
 # header: export the flag

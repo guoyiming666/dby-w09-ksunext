@@ -1,11 +1,13 @@
 diff --git a/kernel/Kbuild b/kernel/Kbuild
-index f7e8d520..896f415f 100644
+index f7e8d520..ff7ee4f0 100644
 --- a/kernel/Kbuild
 +++ b/kernel/Kbuild
-@@ -4,6 +4,10 @@ kernelsu-objs += compat/kernel_compat.o
+@@ -4,6 +4,12 @@ kernelsu-objs += compat/kernel_compat.o
  kernelsu-objs += feature/kernel_umount.o
  kernelsu-objs += feature/sulog.o
  kernelsu-objs += feature/sucompat.o
++kernelsu-objs += feature/susfs_dispatch.o
++kernelsu-objs += feature/susfs_dispatch.o
 +kernelsu-objs += feature/susfs_dispatch.o
 +kernelsu-objs += feature/susfs_dispatch.o
 +kernelsu-objs += feature/susfs_dispatch.o
@@ -546,7 +548,7 @@ index 00000000..087f4aac
 +
 +#endif /* __KSU_SUSFS_DISPATCH_H */
 diff --git a/kernel/hook/hook_manager.c b/kernel/hook/hook_manager.c
-index 0d8626b7..39750129 100644
+index 0d8626b7..b999fb57 100644
 --- a/kernel/hook/hook_manager.c
 +++ b/kernel/hook/hook_manager.c
 @@ -14,6 +14,8 @@
@@ -558,10 +560,32 @@ index 0d8626b7..39750129 100644
  #include "feature/sucompat.h"
  #include "feature/adb_root.h"
  #include "setuid_hook.h"
-@@ -307,8 +309,52 @@ int ksu_handle_init_mark_tracker(const char __user **filename_user)
+@@ -307,8 +309,74 @@ int ksu_handle_init_mark_tracker(const char __user **filename_user)
  // Generic sys_enter handler that dispatches to specific handlers
  static void ksu_sys_enter_handler(void *data, struct pt_regs *regs, long id)
  {
++	/* susfs: legacy KernelSU exposed prctl(KERNEL_SU_OPTION, CMD_SUSFS_*) from
++	 * its prctl hook; KSU-Next has none, so route it from sys_enter instead. */
++#ifdef CONFIG_KSU_SUSFS
++	if (id == __NR_prctl) {
++		if ((unsigned long)PT_REGS_PARM1(regs) == 0xdeadbeefUL)
++			ksu_handle_susfs_prctl((unsigned long)PT_REGS_PARM2(regs),
++					       (unsigned long)PT_REGS_PARM3(regs),
++					       (unsigned long)PT_REGS_PARM5(regs));
++		return;
++	}
++#endif
++	/* susfs: legacy KernelSU exposed prctl(KERNEL_SU_OPTION, CMD_SUSFS_*) from
++	 * its prctl hook; KSU-Next has none, so route it from sys_enter instead. */
++#ifdef CONFIG_KSU_SUSFS
++	if (id == __NR_prctl) {
++		if ((unsigned long)PT_REGS_PARM1(regs) == 0xdeadbeefUL)
++			ksu_handle_susfs_prctl((unsigned long)PT_REGS_PARM2(regs),
++					       (unsigned long)PT_REGS_PARM3(regs),
++					       (unsigned long)PT_REGS_PARM5(regs));
++		return;
++	}
++#endif
 +	/* susfs: legacy KernelSU exposed prctl(KERNEL_SU_OPTION, CMD_SUSFS_*) from
 +	 * its prctl hook; KSU-Next has none, so route it from sys_enter instead. */
 +#ifdef CONFIG_KSU_SUSFS
@@ -612,7 +636,7 @@ index 0d8626b7..39750129 100644
  			// Handle newfstatat (y compatibilidad con arquitecturas híbridas)
  #ifdef __NR_fstatat64
  			if (id == __NR_newfstatat || id == __NR_fstatat64) {
-@@ -385,6 +431,7 @@ void __init ksu_syscall_hook_manager_init(void)
+@@ -385,6 +453,7 @@ void __init ksu_syscall_hook_manager_init(void)
  {
  	int ret;
  	pr_info("hook_manager: ksu_hook_manager_init called\n");
@@ -620,7 +644,7 @@ index 0d8626b7..39750129 100644
  
  #ifdef CONFIG_KRETPROBES
  	// Register kretprobe for syscall_regfunc
-@@ -414,6 +461,9 @@ void __init ksu_syscall_hook_manager_init(void)
+@@ -414,6 +483,9 @@ void __init ksu_syscall_hook_manager_init(void)
  	ksu_setuid_hook_init();
  	ksu_sucompat_init();
  	ksu_avc_spoof_init();
@@ -630,7 +654,7 @@ index 0d8626b7..39750129 100644
  }
  
  void __exit ksu_syscall_hook_manager_exit(void)
-@@ -429,6 +479,9 @@ void __exit ksu_syscall_hook_manager_exit(void)
+@@ -429,6 +501,9 @@ void __exit ksu_syscall_hook_manager_exit(void)
  	destroy_kretprobe(&syscall_regfunc_rp);
  	destroy_kretprobe(&syscall_unregfunc_rp);
  #endif
@@ -654,7 +678,7 @@ index f7405a77..6937aa68 100644
  	// https://elixir.bootlin.com/linux/v4.10.17/source/include/linux/lsm_hooks.h#L1892
  	security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks));
 diff --git a/kernel/hook/setuid_hook.c b/kernel/hook/setuid_hook.c
-index 3dddf937..c65cb439 100644
+index 3dddf937..b4b67d96 100644
 --- a/kernel/hook/setuid_hook.c
 +++ b/kernel/hook/setuid_hook.c
 @@ -18,12 +18,14 @@
@@ -680,7 +704,7 @@ index 3dddf937..c65cb439 100644
 +        static bool hybridglue_reported;
 +        if (!hybridglue_reported) {
 +            hybridglue_reported = true;
-+            pr_err("hybridglue: sth_active=%d\n", (int)ksu_sth_active);
++            pr_err("hybridglue: init_ran=%d active=%d\n", ksu_sth_init_ran, (int)ksu_sth_active);
 +        }
 +    }
  
@@ -695,21 +719,22 @@ index 3dddf937..c65cb439 100644
  
      // Handle kernel umount
 diff --git a/kernel/hook/syscall_table_hook.c b/kernel/hook/syscall_table_hook.c
-index 6aa55e71..45754e5f 100644
+index 6aa55e71..0a88dbc6 100644
 --- a/kernel/hook/syscall_table_hook.c
 +++ b/kernel/hook/syscall_table_hook.c
-@@ -52,6 +52,10 @@ static DEFINE_MUTEX(ksu_sth_lock);
+@@ -52,6 +52,11 @@ static DEFINE_MUTEX(ksu_sth_lock);
  static struct ksu_sth_entry ksu_sth_entries[KSU_STH_MAX_HOOKS];
  static int ksu_sth_count = 0;
  
 +// true only when the sys_call_table slot for execve was patched AND
 +// read back as our wrapper; hook_manager.c yields to this at runtime.
 +bool ksu_sth_active = false;
++int ksu_sth_init_ran;
 +
  // Some architectures (e.g. x86_64) do not provide untagged_addr()
  #ifndef untagged_addr
  #define untagged_addr(addr) (addr)
-@@ -92,21 +96,22 @@ static int ksu_sth_patch(int nr, ksu_syscall_fn_t fn)
+@@ -92,21 +97,22 @@ static int ksu_sth_patch(int nr, ksu_syscall_fn_t fn)
  	return 0;
  }
  
@@ -735,7 +760,7 @@ index 6aa55e71..45754e5f 100644
  }
  
  // init exec tracker for the table hook scheme: escape when init executes ksud.
-@@ -151,7 +156,7 @@ static long ksu_sth_execve(const struct pt_regs *regs)
+@@ -151,7 +157,7 @@ static long ksu_sth_execve(const struct pt_regs *regs)
  		adb_ret = ksu_adb_root_handle_execve((struct pt_regs *)regs);
  		if (adb_ret)
  			pr_err("sth: adb root failed: %ld\n", adb_ret);
@@ -744,7 +769,7 @@ index 6aa55e71..45754e5f 100644
  		ksu_handle_execve_sucompat(filename_user, __NR_execve, regs);
  	}
  
-@@ -175,7 +180,7 @@ static long ksu_sth_execveat(const struct pt_regs *regs)
+@@ -175,7 +181,7 @@ static long ksu_sth_execveat(const struct pt_regs *regs)
  				(struct pt_regs *)regs);
  			if (adb_ret)
  				pr_err("sth: adb root failed: %ld\n", adb_ret);
@@ -753,7 +778,7 @@ index 6aa55e71..45754e5f 100644
  			ksu_handle_execveat_sucompat_user(filename_user,
  							  __NR_execveat, regs);
  		}
-@@ -193,7 +198,10 @@ static long ksu_sth_faccessat(const struct pt_regs *regs)
+@@ -193,7 +199,12 @@ static long ksu_sth_faccessat(const struct pt_regs *regs)
  		(const char __user **)&PT_REGS_PARM2(regs);
  	int *mode = (int *)&PT_REGS_PARM3(regs);
  
@@ -761,11 +786,13 @@ index 6aa55e71..45754e5f 100644
 +	if (ksu_su_compat_enabled)
 +		if (ksu_su_compat_enabled)
 +		if (ksu_su_compat_enabled)
++		if (ksu_su_compat_enabled)
++		if (ksu_su_compat_enabled)
 +		ksu_handle_faccessat(dfd, filename_user, mode, NULL);
  
  	return ksu_sth_call_orig(__NR_faccessat, regs);
  }
-@@ -207,7 +215,10 @@ static long ksu_sth_newfstatat(const struct pt_regs *regs)
+@@ -207,7 +218,12 @@ static long ksu_sth_newfstatat(const struct pt_regs *regs)
  		(const char __user **)&PT_REGS_PARM2(regs);
  	int *flags = (int *)&PT_REGS_SYSCALL_PARM4(regs);
  
@@ -773,11 +800,21 @@ index 6aa55e71..45754e5f 100644
 +	if (ksu_su_compat_enabled)
 +		if (ksu_su_compat_enabled)
 +		if (ksu_su_compat_enabled)
++		if (ksu_su_compat_enabled)
++		if (ksu_su_compat_enabled)
 +		ksu_handle_stat(dfd, filename_user, flags);
  
  	return ksu_sth_call_orig(__NR_newfstatat, regs);
  }
-@@ -234,6 +245,7 @@ void __init ksu_syscall_table_hook_init(void)
+@@ -215,6 +231,7 @@ static long ksu_sth_newfstatat(const struct pt_regs *regs)
+ 
+ void __init ksu_syscall_table_hook_init(void)
+ {
++	ksu_sth_init_ran = 1;
+ 	struct {
+ 		int nr;
+ 		ksu_syscall_fn_t wrapper;
+@@ -234,6 +251,7 @@ void __init ksu_syscall_table_hook_init(void)
  	};
  	int i, patched = 0;
  
@@ -785,7 +822,7 @@ index 6aa55e71..45754e5f 100644
  	ksu_init_symbol_resolver();
  
  	ksu_sth_syscall_table =
-@@ -257,13 +269,29 @@ void __init ksu_syscall_table_hook_init(void)
+@@ -257,13 +275,29 @@ void __init ksu_syscall_table_hook_init(void)
  				hooks[i].nr);
  			continue;
  		}
@@ -817,7 +854,7 @@ index 6aa55e71..45754e5f 100644
  	pr_info("sth: %d/%ld syscalls hooked\n", patched,
  		(long)ARRAY_SIZE(hooks));
  }
-@@ -272,6 +300,8 @@ void __exit ksu_syscall_table_hook_exit(void)
+@@ -272,6 +306,8 @@ void __exit ksu_syscall_table_hook_exit(void)
  {
  	int i;
  
@@ -826,22 +863,26 @@ index 6aa55e71..45754e5f 100644
  	if (!ksu_sth_syscall_table)
  		return;
  
-@@ -297,6 +327,10 @@ void __exit ksu_syscall_table_hook_exit(void)
+@@ -297,8 +333,14 @@ void __exit ksu_syscall_table_hook_exit(void)
  
  #include "hook/syscall_table_hook.h"
  
 +// The tracepoint path reads this unconditionally, so the symbol must exist in
 +// both configurations.
 +bool ksu_sth_active = false;
++int ksu_sth_init_ran;
 +
  void __init ksu_syscall_table_hook_init(void)
  {
++	ksu_sth_init_ran = 1;
  }
+ 
+ void __exit ksu_syscall_table_hook_exit(void)
 diff --git a/kernel/hook/syscall_table_hook.h b/kernel/hook/syscall_table_hook.h
-index 56cec0d4..20d889e2 100644
+index 56cec0d4..2073d477 100644
 --- a/kernel/hook/syscall_table_hook.h
 +++ b/kernel/hook/syscall_table_hook.h
-@@ -2,11 +2,15 @@
+@@ -2,11 +2,16 @@
  #define __KSU_H_SYSCALL_TABLE_HOOK
  
  #include <linux/init.h>
@@ -853,6 +894,7 @@ index 56cec0d4..20d889e2 100644
  
 +// set only after the execve slot is verified to point at our wrapper
 +extern bool ksu_sth_active;
++extern int ksu_sth_init_ran;
 +
  void __init ksu_syscall_table_hook_init(void);
  void __exit ksu_syscall_table_hook_exit(void);
