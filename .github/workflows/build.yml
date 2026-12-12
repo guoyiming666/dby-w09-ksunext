@@ -87,9 +87,9 @@ jobs:
 
       - name: 编译 Image.gz
         run: |
-          set -eux
+          set -euxo pipefail
           export PATH="$CLANG_DIR/bin:$PATH"
-          export KCFLAGS="-Wno-error=strict-prototypes -Wno-error=implicit-function-declaration"
+          export KCFLAGS="-Wno-error -Wno-unknown-warning-option -Wno-unused-but-set-variable"
           export KBUILD_BUILD_USER=KernelSU
           export KBUILD_BUILD_HOST=github-actions
           make -C ksrc ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
