@@ -55,6 +55,11 @@ jobs:
           sed -i 's|#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 222)|#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 20, 0)|' \
             ksu/kernel/compat/kernel_compat.h
           grep -n -A6 '__strscpy_pad' ksu/kernel/compat/kernel_compat.h | head -16
+          # qcacld 的 Kbuild 用 -I$(WLAN_COMMON_INC)/qdf/inc（默认 qca-cmn），官方 tar 包在
+          # 内核根目录有 qca-cmn 软链，git 镜像里丢了，这里补回来（不要改 WLAN_COMMON_ROOT，
+          # DFS 等目录是用 $(WLAN_ROOT)/$(WLAN_COMMON_ROOT)/... 拼的，改了会跑偏）。
+          ln -sfn drivers/qca-wifi-host-cmn ksrc/qca-cmn
+          ls -ld ksrc/qca-cmn
           ln -sfn "$PWD/ksu/kernel" ksrc/drivers/kernelsu
           grep -q 'kernelsu' ksrc/drivers/Makefile || \
             printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> ksrc/drivers/Makefile
@@ -103,9 +108,6 @@ jobs:
             OBJCOPY=aarch64-linux-gnu-objcopy OBJDUMP=aarch64-linux-gnu-objdump \
             STRIP=aarch64-linux-gnu-strip \
             HOSTCC=clang HOSTCXX=clang++ HOSTCFLAGS="-fcommon" \
-            WLAN_COMMON_ROOT=drivers/qca-wifi-host-cmn \
-            WLAN_COMMON_INC=drivers/qca-wifi-host-cmn \
-            WLAN_FW_API=fw-api \
             -j"$(nproc)" Image.gz 2>&1 | tee build.log
 
       - name: 核对产物
