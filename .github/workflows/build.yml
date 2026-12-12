@@ -93,8 +93,10 @@ jobs:
           grep -E 'KPROBES|RANDOMIZE_BASE|MODULE_SIG=|MODVERSIONS|HW_ROOT_SCAN|SELINUX_DEVELOP|PANIC_TIMEOUT|LOCALVERSION' ksrc/.config || true
           grep -q '^CONFIG_KSU=y$' ksrc/.config
           grep -q '^# CONFIG_HW_ROOT_SCAN is not set$' ksrc/.config
-          grep -q '^CONFIG_KSU_SYSCALL_TABLE_HOOK=y$' ksrc/.config
+          grep -q '^CONFIG_KSU_KPROBES_HOOK=y$' ksrc/.config
 
+          grep -q '^CONFIG_KPROBES=y$' ksrc/.config
+          grep -q '^CONFIG_KRETPROBES=y$' ksrc/.config
       - name: 编译 Image.gz
         run: |
           set -euxo pipefail
