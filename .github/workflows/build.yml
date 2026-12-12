@@ -289,7 +289,7 @@ jobs:
         if: always()
         run: |
           set -eu
-          K=ksrc/drivers/kernelsu/kernel/hook
+          K=ksu/kernel/hook
           # 1) 源码里必须是"运行期让位"，不能再有编译期 #ifndef 把兜底删掉
           grep -q 'ksu_su_compat_enabled && !ksu_sth_active' "$K/hook_manager.c"
           if grep -q 'ifndef KSU_SYSCALL_TABLE_HOOK' "$K/hook_manager.c"; then
