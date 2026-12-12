@@ -27,6 +27,24 @@ bool susfs_is_current_ksu_domain(void)
 	return is_ksu_domain();
 }
 
+/*
+ * susfs only hides sus_path entries from tasks flagged with
+ * TASK_STRUCT_NON_ROOT_USER_APP_PROC: fs/readdir.c does
+ *     if (likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC)
+ *         && susfs_sus_ino_for_filldir64(ino))
+ * except without the flag nothing is ever filtered. Legacy KernelSU set it in
+ * ksu_handle_setuid() for app uids; KSU-Next has no equivalent, so we set it
+ * from ksu_handle_setresuid() (see hook/setuid_hook.c).
+ */
+void ksu_susfs_mark_non_root_app(void)
+{
+	struct task_struct *tsk = current;
+
+	task_lock(tsk);
+	tsk->susfs_task_state |= TASK_STRUCT_NON_ROOT_USER_APP_PROC;
+	task_unlock(tsk);
+}
+
 static bool ksu_susfs_ok(unsigned long ptr, size_t size)
 {
 	if (!ptr)

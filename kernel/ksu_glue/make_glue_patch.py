@@ -100,6 +100,24 @@ if anchor_lsm in s:
                   'security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks), "su_daemon");', 1)
     write(p, s)
 
+# 6.5 hook/setuid_hook.c: flag plain app processes so fs/readdir.c hides sus_path.
+#     susfs checks current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC
+#     before filtering a dentry; legacy KernelSU set it in ksu_handle_setuid()
+#     for app uids, KSU-Next has no such path. Mirror it in the "not allowlisted"
+#     branch of ksu_handle_setresuid().
+p = os.path.join(K, "hook", "setuid_hook.c"); s = read(p)
+if "susfs_dispatch.h" not in s:
+    anchor_inc = '#include "feature/kernel_umount.h"\n'
+    must(anchor_inc in s, "setuid_hook.c include anchor")
+    s = s.replace(anchor_inc, anchor_inc + '#include "feature/susfs_dispatch.h"\n', 1)
+if "ksu_susfs_mark_non_root_app" not in s:
+    import re as _re
+    pat = r"(\n    \}\n\n    // Handle kernel umount\n)"
+    rep = "\n\tksu_susfs_mark_non_root_app();\n    }\n\n    // Handle kernel umount\n"
+    s, n = _re.subn(pat, rep, s, count=1)
+    must(n == 1, "setuid_hook.c else-branch anchor")
+write(p, s)
+
 # 7. produce patch
 subprocess.check_call(["git", "-C", G, "add", "-N",
                        "kernel/feature/susfs_dispatch.c",

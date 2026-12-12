@@ -125,10 +125,10 @@ index e6562de..f9ab452 100644
  	if (ksu_late_loaded) {
 diff --git a/kernel/feature/susfs_dispatch.c b/kernel/feature/susfs_dispatch.c
 new file mode 100644
-index 0000000..eff7f45
+index 0000000..19948ba
 --- /dev/null
 +++ b/kernel/feature/susfs_dispatch.c
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,282 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * KSU-Next <-> susfs4ksu(4.19) glue.
@@ -156,6 +156,24 @@ index 0000000..eff7f45
 +bool susfs_is_current_ksu_domain(void)
 +{
 +	return is_ksu_domain();
++}
++
++/*
++ * susfs only hides sus_path entries from tasks flagged with
++ * TASK_STRUCT_NON_ROOT_USER_APP_PROC: fs/readdir.c does
++ *     if (likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC)
++ *         && susfs_sus_ino_for_filldir64(ino))
++ * except without the flag nothing is ever filtered. Legacy KernelSU set it in
++ * ksu_handle_setuid() for app uids; KSU-Next has no equivalent, so we set it
++ * from ksu_handle_setresuid() (see hook/setuid_hook.c).
++ */
++void ksu_susfs_mark_non_root_app(void)
++{
++	struct task_struct *tsk = current;
++
++	task_lock(tsk);
++	tsk->susfs_task_state |= TASK_STRUCT_NON_ROOT_USER_APP_PROC;
++	task_unlock(tsk);
 +}
 +
 +static bool ksu_susfs_ok(unsigned long ptr, size_t size)
@@ -395,10 +413,10 @@ index 0000000..eff7f45
 +#endif /* CONFIG_KSU_SUSFS */
 diff --git a/kernel/feature/susfs_dispatch.h b/kernel/feature/susfs_dispatch.h
 new file mode 100644
-index 0000000..b886e63
+index 0000000..087f4aa
 --- /dev/null
 +++ b/kernel/feature/susfs_dispatch.h
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,27 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef __KSU_SUSFS_DISPATCH_H
 +#define __KSU_SUSFS_DISPATCH_H
@@ -408,6 +426,9 @@ index 0000000..b886e63
 +int ksu_handle_susfs_prctl(unsigned long cmd, unsigned long arg3,
 +			   unsigned long arg5);
 +void ksu_susfs_init(void);
++/* mark current task as a plain (non-root, non-allowlisted) app process so that
++ * fs/readdir.c hides sus_path entries from it */
++void ksu_susfs_mark_non_root_app(void);
 +#else
 +static inline int ksu_handle_susfs_prctl(unsigned long cmd, unsigned long arg3,
 +					 unsigned long arg5)
@@ -415,6 +436,9 @@ index 0000000..b886e63
 +	return 0;
 +}
 +static inline void ksu_susfs_init(void)
++{
++}
++static inline void ksu_susfs_mark_non_root_app(void)
 +{
 +}
 +#endif
@@ -463,6 +487,26 @@ index f7405a7..6937aa6 100644
  #else
  	// https://elixir.bootlin.com/linux/v4.10.17/source/include/linux/lsm_hooks.h#L1892
  	security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks));
+diff --git a/kernel/hook/setuid_hook.c b/kernel/hook/setuid_hook.c
+index 3dddf93..baecdd7 100644
+--- a/kernel/hook/setuid_hook.c
++++ b/kernel/hook/setuid_hook.c
+@@ -24,6 +24,7 @@
+ #include "supercall/supercall.h"
+ #include "hook/hook_manager.h"
+ #include "feature/kernel_umount.h"
++#include "feature/susfs_dispatch.h"
+ #include "compat/kernel_compat.h"
+ 
+ int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
+@@ -67,6 +68,7 @@ int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
+ #ifdef KSU_KPROBES_HOOK
+ 		ksu_clear_task_tracepoint_flag_if_needed(current);
+ #endif
++	ksu_susfs_mark_non_root_app();
+     }
+ 
+     // Handle kernel umount
 diff --git a/kernel/selinux/selinux.h b/kernel/selinux/selinux.h
 index f9f1b75..1ce2026 100644
 --- a/kernel/selinux/selinux.h
