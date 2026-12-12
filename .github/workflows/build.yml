@@ -35,10 +35,10 @@ jobs:
       - name: 拉取 4.19.157 内核源码
         run: |
           set -eux
-          git clone --depth 1 https://github.com/yunsmall/dby-w09-4.0.git kernel
-          grep -m1 -E '^(VERSION|PATCHLEVEL|SUBLEVEL)' kernel/Makefile || true
-          head -5 kernel/Makefile
-          du -sh kernel
+          git clone --depth 1 https://github.com/yunsmall/dby-w09-4.0.git ksrc
+          grep -m1 -E '^(VERSION|PATCHLEVEL|SUBLEVEL)' ksrc/Makefile || true
+          head -5 ksrc/Makefile
+          du -sh ksrc
 
       - name: 拉取 KernelSU-Next legacy
         run: |
@@ -50,32 +50,32 @@ jobs:
       - name: 挂接 KernelSU-Next + 打内核补丁
         run: |
           set -eux
-          ln -sfn "$PWD/ksu/kernel" kernel/drivers/kernelsu
-          grep -q 'kernelsu' kernel/drivers/Makefile || \
-            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> kernel/drivers/Makefile
-          grep -q 'drivers/kernelsu/Kconfig' kernel/drivers/Kconfig || \
-            sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' kernel/drivers/Kconfig
-          echo '--- Makefile 尾部 ---'; tail -3 kernel/drivers/Makefile
-          echo '--- Kconfig 挂接 ---'; grep -n kernelsu kernel/drivers/Kconfig
+          ln -sfn "$PWD/ksu/kernel" ksrc/drivers/kernelsu
+          grep -q 'kernelsu' ksrc/drivers/Makefile || \
+            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> ksrc/drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' ksrc/drivers/Kconfig || \
+            sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' ksrc/drivers/Kconfig
+          echo '--- Makefile 尾部 ---'; tail -3 ksrc/drivers/Makefile
+          echo '--- Kconfig 挂接 ---'; grep -n kernelsu ksrc/drivers/Kconfig
           for p in kernel/patches/*.patch; do
             echo "===== 应用 $(basename "$p") ====="
-            patch -p1 -d kernel --forward --batch < "$p"
+            patch -p1 -d ksrc --forward --batch < "$p"
           done
 
       - name: 生成配置
         run: |
           set -eux
-          cp kernel/defconfig kernel/.config
+          cp kernel/defconfig ksrc/.config
           export PATH="$CLANG_DIR/bin:$PATH"
-          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+          make -C ksrc ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             CC="$CLANG_DIR/bin/clang" CLANG_TRIPLE=aarch64-linux-gnu- \
             HOSTCC=clang HOSTCXX=clang++ HOSTCFLAGS="-fcommon" olddefconfig
           echo '--- KSU 相关最终配置 ---'
-          grep -E '^CONFIG_KSU|^# CONFIG_KSU' kernel/.config
-          grep -E 'KPROBES|RANDOMIZE_BASE|MODULE_SIG=|MODVERSIONS|HW_ROOT_SCAN|SELINUX_DEVELOP|PANIC_TIMEOUT|LOCALVERSION' kernel/.config || true
-          grep -q '^CONFIG_KSU=y$' kernel/.config
-          grep -q '^# CONFIG_HW_ROOT_SCAN is not set$' kernel/.config
-          grep -q '^CONFIG_KSU_SYSCALL_TABLE_HOOK=y$' kernel/.config
+          grep -E '^CONFIG_KSU|^# CONFIG_KSU' ksrc/.config
+          grep -E 'KPROBES|RANDOMIZE_BASE|MODULE_SIG=|MODVERSIONS|HW_ROOT_SCAN|SELINUX_DEVELOP|PANIC_TIMEOUT|LOCALVERSION' ksrc/.config || true
+          grep -q '^CONFIG_KSU=y$' ksrc/.config
+          grep -q '^# CONFIG_HW_ROOT_SCAN is not set$' ksrc/.config
+          grep -q '^CONFIG_KSU_SYSCALL_TABLE_HOOK=y$' ksrc/.config
 
       - name: 编译 Image.gz
         run: |
@@ -84,7 +84,7 @@ jobs:
           export KCFLAGS="-Wno-error=strict-prototypes -Wno-error=implicit-function-declaration"
           export KBUILD_BUILD_USER=KernelSU
           export KBUILD_BUILD_HOST=github-actions
-          make -C kernel ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+          make -C ksrc ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             CC="$CLANG_DIR/bin/clang" CLANG_TRIPLE=aarch64-linux-gnu- \
             LD=aarch64-linux-gnu-ld AR=aarch64-linux-gnu-ar NM=aarch64-linux-gnu-nm \
             OBJCOPY=aarch64-linux-gnu-objcopy OBJDUMP=aarch64-linux-gnu-objdump \
@@ -96,10 +96,10 @@ jobs:
         if: always()
         run: |
           set -x
-          ls -l kernel/arch/arm64/boot/Image.gz kernel/arch/arm64/boot/Image || true
-          sha256sum kernel/arch/arm64/boot/Image.gz || true
-          strings kernel/arch/arm64/boot/Image 2>/dev/null | grep -m1 'Linux version' || true
-          strings kernel/arch/arm64/boot/Image 2>/dev/null | grep -c kernelsu || true
+          ls -l ksrc/arch/arm64/boot/Image.gz ksrc/arch/arm64/boot/Image || true
+          sha256sum ksrc/arch/arm64/boot/Image.gz || true
+          strings ksrc/arch/arm64/boot/Image 2>/dev/null | grep -m1 'Linux version' || true
+          strings ksrc/arch/arm64/boot/Image 2>/dev/null | grep -c kernelsu || true
 
       - name: 上传产物
         if: always()
@@ -107,9 +107,9 @@ jobs:
         with:
           name: kernel-out
           path: |
-            kernel/arch/arm64/boot/Image.gz
-            kernel/arch/arm64/boot/Image
-            kernel/.config
+            ksrc/arch/arm64/boot/Image.gz
+            ksrc/arch/arm64/boot/Image
+            ksrc/.config
             build.log
           if-no-files-found: warn
           retention-days: 7
