@@ -35,7 +35,10 @@ jobs:
       - name: 拉取 4.19.157 内核源码
         run: |
           set -eux
-          git clone --depth 1 https://github.com/yunsmall/dby-w09-4.0.git ksrc
+          git clone https://github.com/yunsmall/dby-w09-4.0.git ksrc
+          # 固定提交：补丁 hunk 的行号来自这一版的 fs/、security/selinux/、kernel/module.c
+          git -C ksrc checkout eb8c37cfb11fbcd220c285dc0b62ac9affff0e23
+          git -C ksrc log -1 --format='%H %cs %s'
           grep -m1 -E '^(VERSION|PATCHLEVEL|SUBLEVEL)' ksrc/Makefile || true
           head -5 ksrc/Makefile
           du -sh ksrc
@@ -52,7 +55,9 @@ jobs:
       - name: 拉取 SUSFS 内核补丁源（susfs4ksu kernel-4.19）
         run: |
           set -eux
-          git clone --depth 1 --branch kernel-4.19 https://gitlab.com/simonpunk/susfs4ksu.git susfs
+          git clone --branch kernel-4.19 https://gitlab.com/simonpunk/susfs4ksu.git susfs
+          # 固定提交：susfs.c 的函数签名/命令常量必须与 80_ 胶水逐字对齐
+          git -C susfs checkout 001e69919c6271f690fd00b17e4c721c9e599152
           git -C susfs log -1 --format='%H %cs %s'
           ls -l susfs/kernel_patches/fs susfs/kernel_patches/include/linux
 
@@ -102,9 +107,21 @@ jobs:
              susfs/kernel_patches/include/linux/susfs_def.h \
              susfs/kernel_patches/include/linux/sus_su.h ksrc/include/linux/
           echo '===== 打 susfs 内核补丁（fs/proc/overlayfs/namespace/sys）====='
+          # 不允许静默丢 hunk：50_ 若有一处没打上，隐藏功能会"命令成功但看不见效果"，
+          # 之前就是这么被瞒过去的，所以这里失败即中断，并在下面逐文件核查落点。
           patch -p1 -d ksrc --forward --batch --fuzz=3 \
-            < kernel/ksu_patches/50_add_susfs_in_kernel-4.19.patch \
-            || echo "!! 50_ 存在未应用的 hunk"
+            < kernel/ksu_patches/50_add_susfs_in_kernel-4.19.patch
+          echo '--- 50_ 落点核查（每行都必须 ≥1）---'
+          grep -c 'susfs_sus_ino_for_filldir64' ksrc/fs/readdir.c
+          grep -c 'susfs' ksrc/fs/dcache.c
+          grep -c 'susfs' ksrc/fs/namei.c
+          grep -c 'susfs' ksrc/fs/namespace.c
+          grep -c 'susfs_spoof_uname' ksrc/kernel/sys.c
+          grep -c 'susfs' ksrc/fs/proc/cmdline.c
+          grep -c 'susfs' ksrc/fs/proc_namespace.c
+          grep -c 'susfs' ksrc/fs/stat.c
+          grep -c 'susfs' ksrc/fs/statfs.c
+          grep -c 'susfs' ksrc/fs/open.c || true
           grep -n 'susfs' ksrc/fs/Makefile
           # 50_ 往 struct task_struct 里塞 susfs_task_state，依赖 Android KABI 分支；
           # 华为这棵树的 sched.h 对不上时 hunk 会静默落空，这里兜底注入
@@ -158,6 +175,18 @@ jobs:
           grep -q '^CONFIG_KRETPROBES=y$' ksrc/.config
           grep -E '^CONFIG_KSU_SUSFS' ksrc/.config || true
           grep -q '^CONFIG_KSU_SUSFS=y$' ksrc/.config
+          # 挂载隐藏必须真的进 .config，否则 add_sus_mount/add_try_umount 又会回 255
+          grep -q '^CONFIG_KSU_SUSFS_SUS_MOUNT=y$' ksrc/.config
+          grep -q '^CONFIG_KSU_SUSFS_TRY_UMOUNT=y$' ksrc/.config
+          grep -q '^CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y$' ksrc/.config
+          grep -q '^CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y$' ksrc/.config
+          grep -q '^CONFIG_KSU_SUSFS_SUS_PATH=y$' ksrc/.config
+          grep -q '^CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y$' ksrc/.config
+          # SUS_OVERLAYFS 明确保持关闭（依赖 meta-overlayfs 的挂载布局）
+          grep -q '^# CONFIG_KSU_SUSFS_SUS_OVERLAYFS is not set$' ksrc/.config
+          # 挂接的 .o 必须存在，否则 ksu_try_umount 不会进内核
+          grep -q 'feature/susfs_dispatch.o' ksu/kernel/Kbuild
+          grep -q 'ksu_try_umount' ksu/kernel/feature/susfs_dispatch.c
       - name: 编译 Image.gz
         run: |
           set -euxo pipefail
