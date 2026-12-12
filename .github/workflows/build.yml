@@ -139,12 +139,17 @@ jobs:
           set -eux
           cp kernel/defconfig ksrc/.config
           export PATH="$CLANG_DIR/bin:$PATH"
+          # 原厂内核没有 /proc/config.gz（CONFIG_IKCONFIG_PROC 未启用），
+          # 开了就会成为"非原厂内核"的铁证，这里强制关掉
+          ksrc/scripts/config --file ksrc/.config -d IKCONFIG -d IKCONFIG_PROC || true
           make -C ksrc ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             CC="$CLANG_DIR/bin/clang" CLANG_TRIPLE=aarch64-linux-gnu- \
             HOSTCC=clang HOSTCXX=clang++ HOSTCFLAGS="-fcommon" olddefconfig
           echo '--- KSU 相关最终配置 ---'
           grep -E '^CONFIG_KSU|^# CONFIG_KSU' ksrc/.config
           grep -E 'KPROBES|RANDOMIZE_BASE|MODULE_SIG=|MODVERSIONS|HW_ROOT_SCAN|SELINUX_DEVELOP|PANIC_TIMEOUT|LOCALVERSION' ksrc/.config || true
+          grep -E 'IKCONFIG' ksrc/.config || true
+          grep -q '^# CONFIG_IKCONFIG is not set$' ksrc/.config || ! grep -q '^CONFIG_IKCONFIG=y$' ksrc/.config
           grep -q '^CONFIG_KSU=y$' ksrc/.config
           grep -q '^# CONFIG_HW_ROOT_SCAN is not set$' ksrc/.config
           grep -q '^CONFIG_KSU_KPROBES_HOOK=y$' ksrc/.config
@@ -158,8 +163,10 @@ jobs:
           set -euxo pipefail
           export PATH="$CLANG_DIR/bin:$PATH"
           export KCFLAGS="-Wno-error -Wno-unknown-warning-option -Wno-unused-but-set-variable"
-          export KBUILD_BUILD_USER=KernelSU
-          export KBUILD_BUILD_HOST=github-actions
+          export KBUILD_BUILD_USER=HarmonyOS
+          export KBUILD_BUILD_HOST=localhost
+          # 伪装成原厂编译时间（原厂串：Fri Aug 30 08:34:06 CST 2024）
+          export KBUILD_BUILD_TIMESTAMP='Fri Aug 30 08:34:06 CST 2024'
           make -C ksrc ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             CC="$CLANG_DIR/bin/clang" CLANG_TRIPLE=aarch64-linux-gnu- \
             LD=aarch64-linux-gnu-ld AR=aarch64-linux-gnu-ar NM=aarch64-linux-gnu-nm \
