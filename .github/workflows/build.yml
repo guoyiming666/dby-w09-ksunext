@@ -103,6 +103,9 @@ jobs:
             OBJCOPY=aarch64-linux-gnu-objcopy OBJDUMP=aarch64-linux-gnu-objdump \
             STRIP=aarch64-linux-gnu-strip \
             HOSTCC=clang HOSTCXX=clang++ HOSTCFLAGS="-fcommon" \
+            WLAN_COMMON_ROOT=drivers/qca-wifi-host-cmn \
+            WLAN_COMMON_INC=drivers/qca-wifi-host-cmn \
+            WLAN_FW_API=fw-api \
             -j"$(nproc)" Image.gz 2>&1 | tee build.log
 
       - name: 核对产物
