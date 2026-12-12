@@ -171,6 +171,25 @@ jobs:
           # 所以固定 TZ=Asia/Shanghai 并用带偏移的写法，才得到一模一样的 CST 串。
           export TZ=Asia/Shanghai
           export KBUILD_BUILD_TIMESTAMP='2024-08-30 08:34:06 +0800'
+
+          # LINUX_COMPILER 是 /proc/version 里唯一还能看出"不是原厂"的地方：
+          # 原厂 "clang version 10.0.7 for Android NDK, GNU ld (binutils-2.27-bd24d23f) 2.27.0.20170315"
+          # 我们是 clang 11.1.0 + binutils 2.38。这里直接改 mkcompile_h 的取值，
+          # 不去伪造 $LD -v（那会连带影响 scripts/ld-version.sh 的特性探测）。
+          python3 - <<'PY'
+          import re
+          p = 'ksrc/scripts/mkcompile_h'
+          s = open(p, encoding='utf-8').read()
+          s, n1 = re.subn(r'  CC_VERSION=.*\n',
+                          '  CC_VERSION="clang version 10.0.7 for Android NDK"\n', s, count=1)
+          s, n2 = re.subn(r'  LD_VERSION=\$\(\$LD -v.*?\)\n',
+                          '  LD_VERSION="GNU ld (binutils-2.27-bd24d23f) 2.27.0.20170315"\n',
+                          s, count=1, flags=re.S)
+          assert n1 == 1 and n2 == 1, (n1, n2)
+          open(p, 'w', encoding='utf-8').write(s)
+          print('mkcompile_h patched:', n1, n2)
+          PY
+          grep -n 'CC_VERSION=\|LD_VERSION=' ksrc/scripts/mkcompile_h
           make -C ksrc ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             CC="$CLANG_DIR/bin/clang" CLANG_TRIPLE=aarch64-linux-gnu- \
             LD=aarch64-linux-gnu-ld AR=aarch64-linux-gnu-ar NM=aarch64-linux-gnu-nm \
@@ -189,6 +208,10 @@ jobs:
           sha256sum ksrc/arch/arm64/boot/Image.gz || true
           strings ksrc/arch/arm64/boot/Image 2>/dev/null | grep -m1 'Linux version' || true
           strings ksrc/arch/arm64/boot/Image 2>/dev/null | grep -c kernelsu || true
+          echo '--- UTS_VERSION / LINUX_COMPILER ---'
+          grep -h 'define UTS_VERSION\|define LINUX_COMPILER' ksrc/include/generated/compile.h || true
+          cp -f ksrc/.config ./kernel-final.config || true
+          cp -f ksrc/include/generated/compile.h ./compile.h || true
 
       - name: 上传产物
         if: always()
@@ -199,6 +222,9 @@ jobs:
             ksrc/arch/arm64/boot/Image.gz
             ksrc/arch/arm64/boot/Image
             ksrc/.config
+            kernel-final.config
+            compile.h
             build.log
           if-no-files-found: warn
+          include-hidden-files: true
           retention-days: 7
