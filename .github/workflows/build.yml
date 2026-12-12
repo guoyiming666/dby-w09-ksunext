@@ -285,6 +285,28 @@ jobs:
           cp -f ksrc/.config ./kernel-final.config || true
           cp -f ksrc/include/generated/compile.h ./compile.h || true
 
+      - name: 验证混合钩子真的编进内核
+        if: always()
+        run: |
+          set -eu
+          K=ksrc/drivers/kernelsu/kernel/hook
+          # 1) 源码里必须是"运行期让位"，不能再有编译期 #ifndef 把兜底删掉
+          grep -q 'ksu_su_compat_enabled && !ksu_sth_active' "$K/hook_manager.c"
+          if grep -q 'ifndef KSU_SYSCALL_TABLE_HOOK' "$K/hook_manager.c"; then
+            echo '!! hook_manager.c 仍有编译期开关，兜底会被删掉'; exit 1
+          fi
+          grep -q 'sth: active=%d' "$K/syscall_table_hook.c"
+          grep -q 'write-back mismatch' "$K/syscall_table_hook.c"
+          grep -q 'extern bool ksu_sth_active;' "$K/syscall_table_hook.h"
+          # 2) 产出的 Image 里必须能找到这些字符串，证明代码真的被链接进去
+          IMG=ksrc/arch/arm64/boot/Image
+          for s in 'sth: active=' 'sth: sys_call_table=' 'write-back mismatch'; do
+            n=$(grep -a -c -F "$s" "$IMG" || true)
+            echo "  [$s] -> $n"
+            [ "$n" -ge 1 ] || { echo "!! 内核镜像里没有 $s"; exit 1; }
+          done
+          echo '混合钩子核对通过'
+
       - name: 上传产物
         if: always()
         uses: actions/upload-artifact@v4

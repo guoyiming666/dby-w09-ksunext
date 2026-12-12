@@ -181,12 +181,13 @@ elif NEW_FN not in s:
     must(False, "selinux.c is_ksu_transition anchor")
 
 # 6.7 hybrid hook: keep the kprobes/tracepoint path for prctl + setresuid (it is
-#     the only place the supercall and the app marking live), but move the
-#     per-exec syscalls (execve/execveat/faccessat/newfstatat) to the
-#     sys_call_table hook. Rationale: the tracepoint+kretprobe path costs a
-#     kretprobe entry/exit on EVERY exec for every process, which is what a
-#     "runtime side-channel" probe can feel; the table hook is a plain pointer
-#     swap that only costs the wrapper's own compare.
+#     the only place the supercall and the app marking live), and let it also keep
+#     serving the per-exec syscalls UNTIL the sys_call_table hook has really taken
+#     over at runtime (ksu_sth_active). Rationale: a kretprobe entry/exit on every
+#     exec is what a timing probe can feel, so exec should eventually run through
+#     the plain table wrapper -- but a previous attempt wrapped the tracepoint
+#     su_compat block in `#ifndef KSU_SYSCALL_TABLE_HOOK`, and when the table patch
+#     silently failed at boot nobody handled execve, so `su` disappeared entirely.
 #     Kconfig gates the two schemes with a `choice`, so first turn it into two
 #     independent bools.
 p = os.path.join(K, "Kconfig"); s = read(p)
@@ -209,14 +210,16 @@ if "hook/syscall_table_hook.h" not in s:
     must(anchor_h in s, "hook_manager.c hook_manager.h include")
     s = s.replace(anchor_h, anchor_h + '#include "hook/syscall_table_hook.h"\n', 1)
 
-# the su_compat fastpath block is superseded by the table wrappers
-HEAD = '\t\tif (ksu_su_compat_enabled) {\n'
-if '#ifndef KSU_SYSCALL_TABLE_HOOK\n' + HEAD not in s:
-    must(s.count(HEAD) == 1, "hook_manager.c su_compat block anchor")
-    s = s.replace(HEAD, '#ifndef KSU_SYSCALL_TABLE_HOOK\n' + HEAD, 1)
-    tail = '\n\t\t// Handle setresuid\n'
-    must(tail in s, "hook_manager.c setresuid anchor")
-    s = s.replace(tail, '\n#endif // !KSU_SYSCALL_TABLE_HOOK\n' + tail, 1)
+# The tracepoint su_compat block stays compiled in, but yields at RUNTIME once
+# the table hook has really taken over (ksu_sth_active). Never gate this with a
+# compile-time #ifdef: if the table patch fails at boot, su must still work.
+HEAD_OLD = '\t\tif (ksu_su_compat_enabled) {\n'
+HEAD_NEW = '\t\tif (ksu_su_compat_enabled && !ksu_sth_active) {\n'
+if HEAD_OLD in s:
+    must(s.count(HEAD_OLD) == 1, "hook_manager.c su_compat block anchor")
+    s = s.replace(HEAD_OLD, HEAD_NEW, 1)
+else:
+    must(HEAD_NEW in s, "hook_manager.c su_compat runtime gate")
 
 INIT_TAIL = ('\tksu_setuid_hook_init();\n'
              '\tksu_sucompat_init();\n'
@@ -266,6 +269,156 @@ for old, new in GATES:
     else:
         must(new in s, "syscall_table_hook stat/faccessat gate anchor")
 write(p, s)
+
+# 6.8 Runtime takeover flag + write-back verification.
+# Why: a compile-time gate (#ifndef KSU_SYSCALL_TABLE_HOOK around the tracepoint
+# su_compat block) removed the fallback, so when sys_call_table resolution or the
+# text patch did not really work the execve path was handled by nobody and `su`
+# vanished. The flag below is set only after the sys_call_table slot is read back
+# and really points at our wrapper, so the tracepoint keeps serving execve until
+# then.
+p = os.path.join(K, "hook", "syscall_table_hook.c"); s = read(p)
+
+OLD_REC = '''static void ksu_sth_record(int nr, ksu_syscall_fn_t orig)
+{
+	int i;
+	for (i = 0; i < ksu_sth_count; i++) {
+		if (ksu_sth_entries[i].nr == nr)
+			return;
+	}
+	if (ksu_sth_count >= KSU_STH_MAX_HOOKS) {
+		pr_err("sth: entry table full, cannot track syscall %d\\n", nr);
+		return;
+	}'''
+NEW_REC = '''static int ksu_sth_record(int nr, ksu_syscall_fn_t orig)
+{
+	int i;
+	for (i = 0; i < ksu_sth_count; i++) {
+		if (ksu_sth_entries[i].nr == nr)
+			return 0;
+	}
+	if (ksu_sth_count >= KSU_STH_MAX_HOOKS) {
+		pr_err("sth: entry table full, cannot track syscall %d\\n", nr);
+		return -ENOMEM;
+	}'''
+if OLD_REC in s:
+    s = s.replace(OLD_REC, NEW_REC, 1)
+else:
+    must('static int ksu_sth_record(int nr' in s, "syscall_table_hook.c record proto")
+
+OLD_REC_TAIL = '''	ksu_sth_entries[ksu_sth_count].wrapper = NULL;
+	ksu_sth_count++;
+}'''
+NEW_REC_TAIL = '''	ksu_sth_entries[ksu_sth_count].wrapper = NULL;
+	ksu_sth_count++;
+	return 0;
+}'''
+if OLD_REC_TAIL in s:
+    s = s.replace(OLD_REC_TAIL, NEW_REC_TAIL, 1)
+else:
+    must('return 0;\n}\n\n// init exec tracker' in s, "syscall_table_hook.c record tail")
+
+GLOB_OLD = 'static int ksu_sth_count = 0;\n'
+if 'bool ksu_sth_active' not in s:
+    must(GLOB_OLD in s, "syscall_table_hook.c count global")
+    s = s.replace(GLOB_OLD, GLOB_OLD + '\n// true only when the sys_call_table slot for execve was patched AND\n// read back as our wrapper; hook_manager.c yields to this at runtime.\nbool ksu_sth_active = false;\n', 1)
+
+LOOP_OLD = '''		ksu_sth_record(hooks[i].nr, orig);
+		if (!ksu_sth_patch(hooks[i].nr, hooks[i].wrapper))
+			patched++;'''
+LOOP_NEW = '''		if (ksu_sth_record(hooks[i].nr, orig))
+			continue;
+		if (ksu_sth_patch(hooks[i].nr, hooks[i].wrapper))
+			continue;
+		if (READ_ONCE(ksu_sth_syscall_table[hooks[i].nr]) ==
+		    hooks[i].wrapper)
+			patched++;
+		else
+			pr_err("sth: syscall %d write-back mismatch, not hooked\\n",
+			       hooks[i].nr);'''
+if LOOP_OLD in s:
+    s = s.replace(LOOP_OLD, LOOP_NEW, 1)
+else:
+    must('write-back mismatch' in s, "syscall_table_hook.c patch loop")
+
+ACT_OLD = '''	mutex_unlock(&ksu_sth_lock);
+
+	pr_info("sth: %d/%ld syscalls hooked\\n", patched,
+		(long)ARRAY_SIZE(hooks));'''
+ACT_NEW = '''	mutex_unlock(&ksu_sth_lock);
+
+	// Take over execve from the tracepoint only if the slot really reads back
+	// as our wrapper. Otherwise the tracepoint keeps handling su_compat, which
+	// is what keeps `su` alive when the text patch silently did nothing.
+	ksu_sth_active = ksu_sth_syscall_table && ksu_sth_get_orig(__NR_execve) &&
+			 READ_ONCE(ksu_sth_syscall_table[__NR_execve]) ==
+				 ksu_sth_execve;
+	pr_info("sth: active=%d\\n", (int)ksu_sth_active);
+
+	pr_info("sth: %d/%ld syscalls hooked\\n", patched,
+		(long)ARRAY_SIZE(hooks));'''
+if ACT_OLD in s:
+    s = s.replace(ACT_OLD, ACT_NEW, 1)
+else:
+    must('sth: active=%d' in s, "syscall_table_hook.c active assignment")
+
+EXIT_OLD = '''void __exit ksu_syscall_table_hook_exit(void)
+{
+	int i;
+
+	if (!ksu_sth_syscall_table)
+		return;
+'''
+EXIT_NEW = '''void __exit ksu_syscall_table_hook_exit(void)
+{
+	int i;
+
+	ksu_sth_active = false;
+
+	if (!ksu_sth_syscall_table)
+		return;
+'''
+if EXIT_OLD in s:
+    s = s.replace(EXIT_OLD, EXIT_NEW, 1)
+else:
+    must('ksu_sth_active = false;\n\n\tif (!ksu_sth_syscall_table)' in s, "syscall_table_hook.c exit flag")
+
+STUB_OLD = '''#include "hook/syscall_table_hook.h"
+
+void __init ksu_syscall_table_hook_init(void)
+{
+}
+'''
+STUB_NEW = '''#include "hook/syscall_table_hook.h"
+
+// The tracepoint path reads this unconditionally, so the symbol must exist in
+// both configurations.
+bool ksu_sth_active = false;
+
+void __init ksu_syscall_table_hook_init(void)
+{
+}
+'''
+if STUB_OLD in s:
+    s = s.replace(STUB_OLD, STUB_NEW, 1)
+else:
+    must('bool ksu_sth_active = false;\n\nvoid __init' in s, "syscall_table_hook.c stub flag")
+write(p, s)
+
+# header: export the flag
+p = os.path.join(K, "hook", "syscall_table_hook.h"); s = read(p)
+H_OLD = 'void __init ksu_syscall_table_hook_init(void);\n'
+must(H_OLD in s, "syscall_table_hook.h init decl")
+if 'extern bool ksu_sth_active' not in s:
+    s = s.replace(H_OLD,
+                  '// set only after the execve slot is verified to point at our wrapper\n'
+                  'extern bool ksu_sth_active;\n\n' + H_OLD, 1)
+    if '#include <linux/types.h>' not in s:
+        s = s.replace('#include <linux/init.h>\n',
+                      '#include <linux/init.h>\n#include <linux/types.h>\n', 1)
+        must('#include <linux/types.h>' in s, "syscall_table_hook.h types include")
+    write(p, s)
+must('extern bool ksu_sth_active' in s, "syscall_table_hook.h flag export")
 
 # 7. produce patch
 subprocess.check_call(["git", "-C", G, "add", "-N",
