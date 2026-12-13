@@ -689,6 +689,60 @@ index f7405a77..6937aa68 100644
  #else
  	// https://elixir.bootlin.com/linux/v4.10.17/source/include/linux/lsm_hooks.h#L1892
  	security_add_hooks(ksu_hooks, ARRAY_SIZE(ksu_hooks));
+diff --git a/kernel/hook/patch_memory.c b/kernel/hook/patch_memory.c
+index d9e40ccf..895b033e 100644
+--- a/kernel/hook/patch_memory.c
++++ b/kernel/hook/patch_memory.c
+@@ -31,9 +31,26 @@
+ #include "linux/stop_machine.h"
+ #include "asm/cacheflush.h"
+ #include "asm-generic/fixmap.h"
++#include <asm/memory.h>
+ 
+ // https://github.com/fuqiuluo/ovo/blob/f7da411458e87d32438dc14fce5a3313ed0c967e/ovo/mmuhack.c#L21
+ 
++/*
++ * 4.19 arm64（华为 4.19.157 就是这一代）没有 pmd_leaf()/pud_leaf()，而且
++ * pmd_bad(pmd) 的实现是 (!(pmd_val(pmd) & PMD_TABLE_BIT)) —— 把 2MB/1GB 的
++ * section 描述符一律判成 "bad"。.rodata（sys_call_table 就在这里）正是用
++ * section 描述符映射的，于是下面的遍历在 pmd 这一步就 goto fail、返回
++ * -ENOENT：补丁根本没写进去，表现就是 "init_ran=1 active=0"。
++ *
++ * 把 section 描述符按 leaf 处理，让遍历能算出物理地址。
++ */
++#if !defined(pmd_leaf) && defined(pmd_sect)
++#define pmd_leaf(pmd) pmd_sect(pmd)
++#endif
++#if !defined(pud_leaf) && defined(pud_sect)
++#define pud_leaf(pud) pud_sect(pud)
++#endif
++
+ // Translate a kernel virtual address to a physical address by walking the
+ // init_mm page tables. Returns the physical address on success, or writes
+ // a non-zero error to *err. Callers must check *err before using the result,
+@@ -181,9 +198,19 @@ static int ksu_patch_text_nosync(void *dst, void *src, size_t len, int flags)
+     int phy_err;
+     unsigned long phy = phys_from_virt(p, &phy_err);
+     if (phy_err) {
+-        ret = phy_err;
+-        pr_err("failed to find phy addr for patch dst addr 0x%lx\n", p);
+-        goto err;
++        /*
++         * 兜底：sys_call_table 在 .rodata，属于内核镜像映射。kimage_voffset
++         * 就是镜像 VA 与其物理地址之差，直接减掉即可；这样即使上面的页表
++         * 遍历因为 section 描述符被判 bad 而失败，也能拿到正确物理地址。
++         */
++        phy = p - (unsigned long)kimage_voffset;
++        pr_err("hybridglue: phys_from_virt=%d for 0x%lx, kimage_voffset fallback -> 0x%lx\n",
++               phy_err, p, phy);
++        if (!phy) {
++            ret = phy_err;
++            goto err;
++        }
++        phy_err = 0;
+     }
+     pr_debug("phy addr for patch 0x%lx: 0x%lx\n", p, phy);
+ 
 diff --git a/kernel/hook/setuid_hook.c b/kernel/hook/setuid_hook.c
 index 3dddf937..f247f253 100644
 --- a/kernel/hook/setuid_hook.c
